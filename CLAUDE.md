@@ -4,78 +4,66 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a research extension of the [Open Porous Media (OPM)](https://opm-project.org/) flow simulator, focused on benchmarking and evaluating linear system solver configurations for petroleum reservoir simulation. The main research contribution is a novel **SYSTEM_CPR** preconditioner (3-level CPR: reservoir smoother, reservoir solver, well solver).
+This is a research extension of the [Open Porous Media (OPM)](https://opm-project.org/) flow simulator, focused on benchmarking and evaluating linear system solver configurations for petroleum reservoir simulation. The main research contribution is the **full system solver with System CPR preconditioner** (`system_cpr`: reservoir smoother, reservoir pressure solve, well solve), on CPU and GPU (HIP, gfx1100).
 
-## Build Commands
+opm-syssolver itself is a git repo holding only the build script, `experiments/`, docs and archive docs. The OPM trees are separate repos and are git-ignored.
 
-### Full build (all modules in order)
-```bash
-./build.sh <NUM_PROCESSES>
-# e.g., ./build.sh 8
+## Layout
+
 ```
-This rebuilds `opm-common → opm-grid → opm-simulators` from scratch. Only `flow_blackoil` is built for opm-simulators.
-
-### Build a single module manually
-```bash
-cd opm-simulators/build
-cmake -DCMAKE_BUILD_TYPE=Release -DUSE_OPENMP=ON ..
-make -j8 flow_blackoil
+build.sh                  builds the experiment stack (or a PR worktree)
+opm-common/ opm-grid/ opm-simulators/   experiment stack; opm-simulators on dev/system-cpr
+pr/opm-simulators*        git worktrees of opm-simulators for upstream PR branches (PR work only)
+pr/notes/                 PR description drafts and build logs
+install/hypre-w32*        patched Hypre builds (wave32; -nounified is the one linked)
+experiments/              all experiments: configs, runner, tools, validation/, benchmark/, results/
+archive/                  pre-Dec-2026 results (pruned) + README.md and CONFIG_MAP.md
+docs/                     porting_to_gpu.md (GPU porting rules, must follow), CONTRIBUTING.md
+claude-docs/              LaTeX write-ups
 ```
+
+`dev/system-cpr` = `pr/gpu-system-solver` + merges of `pr/system-cpr-per-well-solve`, `pr/gpu-system-well-solve` and `pr/system-cpr-stage0`. Feature work goes on the `pr/*` branches (in the `pr/` worktrees); merge them into `dev/system-cpr` again for experiments.
+
+## Build
+
+```bash
+./build.sh                       # Release, all modules, nproc jobs
+./build.sh -c -j 12              # clean build
+./build.sh -t RelWithDebInfo opm-simulators
+./build.sh -s pr/opm-simulators-gpuwell opm-simulators   # build a PR worktree against the root deps
+./build.sh -T "test_GpuSystemTypes test_setuppropertytree" opm-simulators   # plus test targets
+```
+
+opm-common and opm-grid build with g++. opm-simulators builds with hipcc for gfx1100 (`CONVERT_CUDA_TO_HIP=ON`) and links Hypre from `install/hypre-w32-nounified`, because `/opt/hypre`'s GPU AMG is broken on gfx1100. opm-common is on local branch `syssolver` (upstream + FindHYPRE.cmake hint fix).
 
 ### Run tests
 ```bash
-cd <module>/build
-ctest
-# or run a single test:
-ctest -R <test_name>
+cd opm-simulators/build
+ctest -R <test_name>     # use ctest: some tests read JSON fixtures from the test directory
 ```
 
 ## Running Simulations
 
-```bash
-# Built-in system_cpr configuration
-./opm-simulators/build/bin/flow_blackoil <DECK.DATA> --linear-solver=system_cpr
-
-# Custom configuration: any JSON whose preconditioner.type is "system_cpr"
-./opm-simulators/build/bin/flow_blackoil <DECK.DATA> \
-    --linear-solver=<solver-config.json>
-```
-
-The old `--use-system-solver=true` flag was removed upstream; the system solver is selected by `--linear-solver` alone. Only the 3-equation black-oil model is supported.
-
-Solver config JSONs live in `benchmark/properties/` (generated) and in the repo root (`systemsolve_system_*.json`).
-
-## Benchmark Workflow
-
-All benchmark work runs from the `benchmark/` directory:
+Use the experiment runner (see `experiments/README.md` for the methodology):
 
 ```bash
-cd benchmark
-
-# 1. Run all solver/well-solver combinations for a model
-./run-system-variants.sh <MODEL_NAME> <DATA_RELATIVE_PATH>
-# MODEL_NAME: e.g. SECTOR01_MSW1
-# DATA_RELATIVE_PATH: path relative to ~/Dev/opm-tests/
-
-# 2. Extract summaries from logs (called automatically by run script)
-python3 summaries.py logs/ <MODEL_PREFIX> <TIMESTAMP> summaries/<output>.txt
-
-# 3. Parse summaries into CSV/database
-python3 data-extract.py <BENCHMARK_TYPE> <summaries_file> <output_prefix>
-# BENCHMARK_TYPE: 1 = system variants (well_solver in {umfpack,dilu,ilu0})
-#                 2 = other variants (well_solver in {bicgstab,gmres,flexgmres})
-
-# 4. Analyze and plot results
-python3 data-analysis.py ...
-python3 data-plot.py ...
+cd experiments
+./run.sh validation/cpu_gpu
+./run.sh benchmark/well_solver "x20"      # filter cases
+DRY_RUN=1 ./run.sh benchmark/outer_solver
+configs/make-configs.sh --all             # after editing an experiment.conf
 ```
 
-Benchmark outputs:
-- `benchmark/logs/` — raw simulation logs (named `<timestamp>_<model>_<solver>_<well_solver>.log`)
-- `benchmark/summaries/` — extracted end-of-simulation summaries
-- `benchmark/db/` — parsed CSV/database records
-- `benchmark/figures/` — generated plots
-- `benchmark/properties/` — generated JSON configs (via `jq` from `base_properties.json`)
+Configs are generated from their names, e.g. `syscpr_dilu_hypre_cr_gmres40`. The grammar is at the top of `experiments/configs/make-configs.sh`; never hand-edit a config JSON. Common defaults: tol 0.005, GMRES(40), dilu smoother, umfpack well solve.
+
+Direct use:
+```bash
+./opm-simulators/build/bin/flow_blackoil <DECK.DATA> --linear-solver=system_cpr \
+    --linear-solver-accelerator=cpu|gpu --matrix-add-well-contributions=false
+./opm-simulators/build/bin/flow_blackoil <DECK.DATA> --linear-solver=experiments/configs/<name>.json ...
+```
+
+The system solver is selected by `--linear-solver` alone (`--use-system-solver` was removed upstream). Only the 3-equation black-oil model is supported.
 
 ## Architecture
 
@@ -83,40 +71,30 @@ Benchmark outputs:
 ```
 opm-common  →  opm-grid  →  opm-simulators
 ```
-Each module has its own `CMakeLists.txt` and `build/` directory.
 
 ### Solver Configuration JSON Structure
 ```json
 {
-  "solver": "bicgstab|gmres|flexgmres",
+  "solver": "bicgstab|gmres|flexgmres", "maxiter": "40", "restart": "40", "tol": "0.005",
   "preconditioner": {
     "type": "system_cpr",
-    "reservoir_smoother": { ... },
-    "reservoir_solver": { ... },
-    "well_solver": {
-      "solver": "umfpack|dilu|ilu0",
-      "preconditioner": { "type": "paroverilu0|dilu|ilu0", ... }
-    }
+    "leading_well_solve": "false", "per_well_solve": "false",
+    "reservoir_smoother": { "solver": "loopsolver", "preconditioner": { "type": "dilu" } },
+    "reservoir_solver":   { "solver": "loopsolver", "preconditioner": { "type": "cpr", "coarsesolver": { ... } } },
+    "well_solver": { "solver": "umfpack|cyclic_reduction|loopsolver|preconditioner2inverseoperator|bicgstab",
+                     "preconditioner": { "type": "ilu0" } }
   }
 }
 ```
-New variants are generated by patching `benchmark/base_properties.json` with `jq`.
 
 ### Key Source Locations in opm-simulators
-- `flow/flow_blackoil_main.cpp` — entry point
-- `opm/simulators/flow/Main.hpp/.cpp` — simulation orchestration
-- `opm/simulators/linalg/` — CPR and SYSTEM_CPR preconditioner implementations
+- `opm/simulators/linalg/system/` — SystemMatrix, SystemPreconditioner (CPU, and GPU via Backend traits), WellMatrixMerger
+- `opm/simulators/linalg/gpuistl/GpuSystem*.hpp`, `ISTLSolverGPUSystem.hpp`, `GpuWellCyclicReduction.hpp` — GPU backend and device well solve
+- `opm/simulators/linalg/setupPropertyTree.cpp` — `setupSystemCPR` (built-in defaults)
 - `opm/simulators/wells/` — well modeling
 
-### Performance Metrics Tracked
-The `data-extract.py` script parses simulation logs for:
-- Wall-clock time per phase (setup, deck input, assembly, linear solve)
-- Wasted time/iterations (from convergence failures)
-- Newton and linear solver iteration counts
-
 ## Key Dependencies
-- DUNE modules: dune-common, dune-geometry, dune-grid, dune-istl (≥ 2.9)
-- CMake ≥ 3.23
-- OpenMP, optionally MPI
-- Python 3.8+ with `jq` available for benchmark scripts
-- Pre-built dependencies in `install/lib/` and `install/include/`
+- DUNE modules (≥ 2.9), CMake ≥ 3.23, OpenMP, ROCm (hipcc, gfx1100)
+- Hypre 2.32 patched for wave32: `install/hypre-w32-nounified`
+- Python 3 with matplotlib; `jq`
+- Test decks in `~/Dev/opm-tests`

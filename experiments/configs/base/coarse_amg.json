@@ -1,0 +1,20 @@
+{
+  "type": "amg",
+  "alpha": "0.33333333333300003",
+  "relaxation": "1",
+  "iterations": "1",
+  "coarsenTarget": "1200",
+  "pre_smooth": "1",
+  "post_smooth": "1",
+  "beta": "0",
+  "smoother": "ilu0",
+  "verbosity": "0",
+  "maxlevel": "15",
+  "skip_isolated": "0",
+  "accumulate": "1",
+  "prolongationdamping": "1",
+  "maxdistance": "2",
+  "maxconnectivity": "15",
+  "maxaggsize": "6",
+  "minaggsize": "4"
+}
