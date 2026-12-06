@@ -96,13 +96,17 @@ def collect(run_dir):
     return records
 
 
-def compare(records, by, tol_pct):
-    """Group runs that must agree; return a list of mismatch messages."""
+def compare(records, by, tol_pct, decks=None):
+    """Group runs that must agree; return a list of mismatch messages.
+
+    decks: if given, only runs of these decks are compared.
+    """
     key = {"acc": lambda r: (r["deck"], r["config"]),
            "config": lambda r: (r["deck"], r["acc"])}[by]
     groups = defaultdict(list)
     for r in records:
-        groups[key(r)].append(r)
+        if decks is None or r["deck"] in decks:
+            groups[key(r)].append(r)
     problems = []
     for k, runs in sorted(groups.items()):
         def spread(field):
@@ -129,6 +133,7 @@ def main():
     ap.add_argument("run_dir", type=Path)
     ap.add_argument("--compare", choices=["acc", "config"])
     ap.add_argument("--tol", type=float, default=0.0)
+    ap.add_argument("--decks", nargs="+", help="compare only these decks (default: all)")
     args = ap.parse_args()
 
     records = collect(args.run_dir)
@@ -152,11 +157,12 @@ def main():
     failed = [r for r in records if r.get("exit") != 0 or r.get("newton") is None]
     for r in failed:
         print(f"FAILED: {r['deck']} {r['config']} {r['acc']} r{r['rep']} (exit {r.get('exit')})")
-    problems = compare(records, args.compare, args.tol) if args.compare else []
+    problems = compare(records, args.compare, args.tol, args.decks) if args.compare else []
     for p in problems:
         print(f"MISMATCH: {p}")
     if args.compare and not problems:
-        print(f"compare {args.compare}: all iteration counts agree (tol {args.tol}%)")
+        on = f" on {', '.join(args.decks)}" if args.decks else ""
+        print(f"compare {args.compare}: all iteration counts agree{on} (tol {args.tol}%)")
     sys.exit(1 if failed or problems else 0)
 
 

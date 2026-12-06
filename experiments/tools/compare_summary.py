@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Compare the production of each config with a reference, from the summary files.
+
+Usage:
+    python3 compare_summary.py <results/.../<id>> [--ref CONFIG] [--acc cpu|gpu]
+                               [--rep K] [--tol PCT]
+
+For every deck of the run directory (made by run.sh), reads
+<deck>/<config>_<acc>_r<K>/*.SMSPEC of every config with opm-common's `summary`
+tool (env SUMMARY, default ../opm-common/build/bin/summary). The reference is the
+cprw config if there is one, else the first config.
+
+Compared: cumulative oil, water and gas production and water and gas injection
+(F?PT, F?IT, and W?PT:<well>, W?IT:<well>) at every report step. The
+difference of a well is divided by the field cumulative of the same quantity,
+so wells that produce almost nothing do not dominate.
+
+Pass: every difference at the last report step is within --tol percent
+(default 0.1). The largest difference over all report steps is printed as
+well; it shows a drift that cancels by the end.
+
+Plots in <deck>/compare_<acc>/: field rates over all timesteps, and the field
+cumulative differences over the report steps.
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+SUMMARY = os.environ.get("SUMMARY", str(HERE / "../../opm-common/build/bin/summary"))
+
+CUMULATIVES = ["OPT", "WPT", "GPT", "WIT", "GIT"]   # F<q> and W<q>:<well>
+RATES = ["FOPR", "FWPR", "FGPR", "FWIR", "FGIR"]
+
+
+def summary(case, keys, report_only):
+    """Columns of the given vectors, as {key: np.array}."""
+    cmd = [SUMMARY, "-n"] + (["-r"] if report_only else []) + [str(case)] + keys
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    data = np.array([[float(v) for v in line.split()] for line in out.splitlines() if line.strip()])
+    return {k: data[:, i] for i, k in enumerate(keys)}
+
+
+def vectors(case):
+    out = subprocess.run([SUMMARY, "-l", str(case)], capture_output=True, text=True,
+                         check=True).stdout
+    return set(out.split())
+
+
+def compare_deck(deck_dir, runs, ref, tol, out_dir):
+    """Print the tables, write the plots, return the list of failures."""
+    cases = {c: next(runs[c].glob("*.SMSPEC")).with_suffix("") for c in runs}
+    available = set.intersection(*(vectors(p) for p in cases.values()))
+    wells = sorted({v.split(":", 1)[1] for v in available if v.startswith("WOPT:")})
+    keys = ["TIME"] + [f"F{q}" for q in CUMULATIVES if f"F{q}" in available]
+    keys += [f"W{q}:{w}" for q in CUMULATIVES for w in wells if f"W{q}:{w}" in available]
+    cum = {c: summary(p, keys, report_only=True) for c, p in cases.items()}
+
+    n = len(cum[ref]["TIME"])
+    for c in cum:
+        if len(cum[c]["TIME"]) != n or not np.allclose(cum[c]["TIME"], cum[ref]["TIME"]):
+            return [f"{deck_dir.name} {c}: report steps differ from {ref}"]
+
+    failures = []
+    print(f"\n=== {deck_dir.name}: reference {ref}, {n} report steps, {len(wells)} wells ===")
+    print(f"{'config':<44} {'vector':<14} {'reference':>13} {'final diff%':>11} {'max diff%':>9}")
+    for c in cum:
+        if c == ref:
+            continue
+        for k in keys[1:]:
+            field = cum[ref]["F" + k[1:4]]
+            if field[-1] == 0.0:
+                continue
+            with np.errstate(divide="ignore", invalid="ignore"):
+                d = np.where(field > 0, 100.0 * np.abs(cum[c][k] - cum[ref][k]) / field, 0.0)
+            final, worst = d[-1], d.max()
+            bad = final > tol
+            if bad:
+                failures.append(f"{deck_dir.name} {c} {k}: {final:.4f}% > {tol}%")
+            if k.startswith("F") or bad:
+                print(f"{c:<44} {k:<14} {cum[ref][k][-1]:>13.6e} {final:>11.4f} {worst:>9.4f}"
+                      + ("  FAIL" if bad else ""))
+        well_final = [100.0 * abs(cum[c][k][-1] - cum[ref][k][-1]) / cum[ref]["F" + k[1:4]][-1]
+                      for k in keys[1:] if k.startswith("W") and cum[ref]["F" + k[1:4]][-1] > 0]
+        if well_final:
+            print(f"{c:<44} {'wells (max)':<14} {'':>13} {max(well_final):>11.4f}")
+
+    plot(deck_dir, cases, cum, ref, out_dir)
+    return failures
+
+
+def plot(deck_dir, cases, cum, ref, out_dir):
+    out_dir.mkdir(exist_ok=True)
+    rate_keys = [k for k in RATES if k in set.intersection(*(vectors(p) for p in cases.values()))]
+    rates = {c: summary(p, ["TIME"] + rate_keys, report_only=False) for c, p in cases.items()}
+    fig, axes = plt.subplots(len(rate_keys), 1, figsize=(10, 2.6 * len(rate_keys)), sharex=True,
+                             squeeze=False)
+    for ax, k in zip(axes[:, 0], rate_keys):
+        for c, r in rates.items():
+            ax.plot(r["TIME"], r[k], lw=1.6 if c == ref else 0.9, label=c)
+        ax.set_ylabel(k)
+    axes[0, 0].legend(fontsize=7)
+    axes[-1, 0].set_xlabel("days")
+    fig.suptitle(f"{deck_dir.name}: field rates")
+    fig.tight_layout()
+    fig.savefig(out_dir / "field_rates.png", dpi=120)
+    plt.close(fig)
+
+    cum_keys = [k for k in cum[ref] if k.startswith("F")]
+    fig, ax = plt.subplots(figsize=(10, 4))
+    for c in cum:
+        if c == ref:
+            continue
+        for k in cum_keys:
+            field = cum[ref][k]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                d = np.where(field > 0, 100.0 * (cum[c][k] - field) / field, np.nan)
+            ax.plot(cum[ref]["TIME"], d, label=f"{k} {c}", lw=0.9)
+    ax.axhline(0.0, color="k", lw=0.5)
+    ax.set_xlabel("days")
+    ax.set_ylabel(f"difference to {ref} (%)")
+    ax.legend(fontsize=6)
+    fig.suptitle(f"{deck_dir.name}: field cumulatives, difference to the reference")
+    fig.tight_layout()
+    fig.savefig(out_dir / "field_cumulative_diff.png", dpi=120)
+    plt.close(fig)
+    print(f"plots in {out_dir}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("run_dir", type=Path, help="results/<group>/<experiment>/<id>")
+    ap.add_argument("--ref", help="reference config (default: cprw_*, else the first)")
+    ap.add_argument("--acc", default="cpu", choices=["cpu", "gpu"])
+    ap.add_argument("--rep", type=int, default=1)
+    ap.add_argument("--tol", type=float, default=0.1, help="percent (default 0.1)")
+    args = ap.parse_args()
+
+    failures = []
+    for deck_dir in sorted(d for d in args.run_dir.iterdir() if d.is_dir()):
+        suffix = f"_{args.acc}_r{args.rep}"
+        runs = {r.name[: -len(suffix)]: r for r in sorted(deck_dir.glob(f"*{suffix}"))
+                if any(r.glob("*.SMSPEC"))}
+        if len(runs) < 2:
+            continue
+        ref = args.ref or next((c for c in runs if c.startswith("cprw")), next(iter(runs)))
+        if ref not in runs:
+            sys.exit(f"{deck_dir.name}: reference config {ref} not found")
+        failures += compare_deck(deck_dir, runs, ref, args.tol, deck_dir / f"compare_{args.acc}")
+
+    print()
+    for f in failures:
+        print(f"MISMATCH: {f}")
+    if not failures:
+        print(f"compare summary: all cumulatives within {args.tol}% of the reference")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

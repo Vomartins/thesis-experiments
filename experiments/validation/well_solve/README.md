@@ -23,8 +23,20 @@ solve, which is rejected by design.
 **Decks.** spe1, nowells, shutall, msw1, norne. All of them have only standard
 or single-branch wells.
 
-**Pass.** `--compare config` within each deck and accelerator, with tolerance
-5%. Expect (near) exact matches on msw1 and norne; cr vs umfpack on Norne was
+**Pass.**
+- Every run exits 0.
+- `--compare config` within each deck and accelerator, tolerance 5%, on
+  spe1, nowells, msw1 and norne (`COMPARE_DECKS`).
+- shutall is a robustness deck: every well shuts mid-run, so it exercises the
+  changing well structure (per-well layout, cr rebuild). Its counts are not
+  compared. With Hypre it needs only ~3 linear iterations per Newton step, so
+  one GMRES iteration more at the 0.005 threshold changes the Newton path.
+  In run 20261206_202322, merged vs per-well UMFPACK (the same solve)
+  differed 4.3% (CPU) and 3.5% (GPU), and all well solves 8% / 5.2%. The runs
+  are deterministic, and they first diverge at t = 11.6 d with 11 vs 12
+  linear iterations.
+
+Expect (near) exact matches on msw1 and norne; cr vs umfpack on Norne was
 ≈0.3% with Hypre (archive/pr-validation/out_gpuwell, Dec 2026). The short SPE1 decks amplify rounding: even merged vs
 per-well UMFPACK differ by about 2% there (see validation/cpu_gpu).
 A branched MSW deck would make ILU0 inexact and must not be added here.

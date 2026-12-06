@@ -23,9 +23,12 @@
 #   FLOW_OPTS=(...) extra/overriding flow options, e.g. --enable-ecl-output=true
 #   COMPARE=...     summarize.py check: acc (CPU == GPU iterations) or config
 #   COMPARE_TOL=P   allowed relative difference in percent (default 0)
+#   COMPARE_DECKS=(...) decks the check applies to (default: all); the others
+#                   only have to run to completion (exit 0)
 #   skip()          optional: skip <deck> <config> <acc> returns 0 for cases
 #                   that cannot run (e.g. a GPU-only well solver on the CPU)
-#   post()          optional: post <run dir>, called after summarize
+#   post()          optional: post <run dir>, called after summarize; a
+#                   nonzero return fails the experiment
 #
 # Results: results/<group>/<experiment>/<id>/
 #   metadata.txt                   stack, machine and experiment.conf
@@ -50,7 +53,7 @@ SIM_DIR=$(cd "$(dirname "${FLOW}")/../.." && pwd)
 
 source "${HERE}/decks.conf"
 ENV_JOBS=${JOBS:-} ENV_REPEATS=${REPEATS:-}
-ACCS=(cpu) REPEATS=1 JOBS=1 FLOW_OPTS=() COMPARE="" COMPARE_TOL=0
+ACCS=(cpu) REPEATS=1 JOBS=1 FLOW_OPTS=() COMPARE="" COMPARE_TOL=0 COMPARE_DECKS=()
 source "${EXP_DIR}/experiment.conf"
 JOBS=${ENV_JOBS:-${JOBS}} REPEATS=${ENV_REPEATS:-${REPEATS}}
 
@@ -168,7 +171,10 @@ for c in "${CASES[@]}"; do
 done
 wait
 
-python3 "${HERE}/tools/summarize.py" "${OUT}" ${COMPARE:+--compare "${COMPARE}" --tol "${COMPARE_TOL}"}
+python3 "${HERE}/tools/summarize.py" "${OUT}" ${COMPARE:+--compare "${COMPARE}" --tol "${COMPARE_TOL}"} \
+    ${COMPARE_DECKS[0]:+--decks "${COMPARE_DECKS[@]}"}
 rc=$?
-declare -F post > /dev/null && post "${OUT}"
+if declare -F post > /dev/null; then
+    post "${OUT}" || rc=1
+fi
 exit ${rc}
