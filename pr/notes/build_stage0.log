@@ -1,0 +1,346 @@
+[  0%] Updating version information
+[ 16%] Built target hipified_headers
+[ 16%] Built target update-version
+[ 16%] Building CXX object CMakeFiles/flow_libblackoil.dir/flow/flow_blackoil.cpp.o
+[ 18%] Building CXX object CMakeFiles/opmsimulators.dir/opm/simulators/flow/Main.cpp.o
+[ 18%] Building CXX object CMakeFiles/opmsimulators.dir/opm/simulators/flow/SimulatorFullyImplicit.cpp.o
+[ 18%] Building CXX object CMakeFiles/opmsimulators.dir/opm/simulators/linalg/setupPropertyTree.cpp.o
+[ 18%] Building CXX object CMakeFiles/opmsimulators.dir/opm/simulators/linalg/system/SystemPreconditioner.cpp.o
+[ 18%] Building CXX object CMakeFiles/opmsimulators.dir/opm/simulators/linalg/system/SystemPreconditionerFactory.cpp.o
+[ 18%] Building HIP object CMakeFiles/opmsimulators.dir/opm/simulators/linalg/gpuistl_hip/GpuBlackoilIntensiveQuantitiesDispatcher.hip.o
+[ 18%] Building CXX object CMakeFiles/opmsimulators.dir/opm/simulators/linalg/gpuistl_hip/GpuSystemPreconditioner.cpp.o
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSystemPreconditioner.cpp:20:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSystemBackend.hpp:22:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSystemTypes.hpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixGeneric.hpp:24:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:112:42: warning: unused parameter 'expression' [-Wunused-parameter]
+  112 |                  const std::string_view& expression,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:113:42: warning: unused parameter 'filename' [-Wunused-parameter]
+  113 |                  const std::string_view& filename,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:114:42: warning: unused parameter 'functionName' [-Wunused-parameter]
+  114 |                  const std::string_view& functionName,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:115:25: warning: unused parameter 'lineNumber' [-Wunused-parameter]
+  115 |                  size_t lineNumber)
+      |                         ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSystemPreconditioner.cpp:20:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSystemBackend.hpp:22:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSystemTypes.hpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixGeneric.hpp:27:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuBuffer.hpp:25:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/gpu_memcpy.hpp:22:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/gpu_pointer_attributes.hpp:19:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/gpu_safe_call.hpp:97:38: warning: unused parameter 'expression' [-Wunused-parameter]
+   97 |              const std::string_view& expression,
+      |                                      ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/gpu_safe_call.hpp:98:38: warning: unused parameter 'filename' [-Wunused-parameter]
+   98 |              const std::string_view& filename,
+      |                                      ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/gpu_safe_call.hpp:99:38: warning: unused parameter 'functionName' [-Wunused-parameter]
+   99 |              const std::string_view& functionName,
+      |                                      ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/gpu_safe_call.hpp:100:21: warning: unused parameter 'lineNumber' [-Wunused-parameter]
+  100 |              size_t lineNumber)
+      |                     ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/linalg/system/SystemPreconditioner.cpp:20:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/linalg/FlexibleSolver_impl.hpp:33:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/linalg/PreconditionerFactoryGPUIncludeWrapper.hpp:26:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuDILU.hpp:27:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixWrapper.hpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuMatrixDescription.hpp:21:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuSparseResource.hpp:98:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuSparseResource_impl.hpp:21:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:112:42: warning: unused parameter 'expression' [-Wunused-parameter]
+  112 |                  const std::string_view& expression,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:113:42: warning: unused parameter 'filename' [-Wunused-parameter]
+  113 |                  const std::string_view& filename,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:114:42: warning: unused parameter 'functionName' [-Wunused-parameter]
+  114 |                  const std::string_view& functionName,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:115:25: warning: unused parameter 'lineNumber' [-Wunused-parameter]
+  115 |                  size_t lineNumber)
+      |                         ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSystemPreconditioner.cpp:20:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSystemBackend.hpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/FlexibleSolverWrapper.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuOwnerOverlapCopy.hpp:26:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuAwareMPISender.hpp:62:13: warning: unused variable 'rank' [-Wunused-variable]
+   62 |         int rank = this->m_cpuOwnerOverlapCopy.communicator().rank();
+      |             ^~~~
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/linalg/system/SystemPreconditioner.cpp:20:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/linalg/FlexibleSolver_impl.hpp:61:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/SolverAdapter.hpp:37:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuOwnerOverlapCopy.hpp:26:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuAwareMPISender.hpp:62:13: warning: unused variable 'rank' [-Wunused-variable]
+   62 |         int rank = this->m_cpuOwnerOverlapCopy.communicator().rank();
+      |             ^~~~
+9 warnings generated when compiling for gfx1100.
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/flow/flow_blackoil.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:43:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TracerModel.hpp:43:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/GenericTracerModel.hpp:37:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/blackoil/blackoilmodel.hh:39:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/blackoil/blackoilintensivequantities.hh:43:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/blackoil/blackoildiffusionmodule.hh:87:51: warning: unused parameter 'eclState' [-Wunused-parameter]
+   87 |     static void initFromState(const EclipseState& eclState)
+      |                                                   ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.cpp:24:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.hpp:34:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowMain.hpp:36:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:43:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TracerModel.hpp:43:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/GenericTracerModel.hpp:37:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/blackoil/blackoilmodel.hh:39:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/blackoil/blackoilintensivequantities.hh:43:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/blackoil/blackoildiffusionmodule.hh:87:51: warning: unused parameter 'eclState' [-Wunused-parameter]
+   87 |     static void initFromState(const EclipseState& eclState)
+      |                                                   ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/flow/flow_blackoil.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:44:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TemperatureModel.hpp:41:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:83:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizergpuparams.hh:42:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixWrapper.hpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuMatrixDescription.hpp:21:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuSparseResource.hpp:98:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuSparseResource_impl.hpp:21:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:112:42: warning: unused parameter 'expression' [-Wunused-parameter]
+  112 |                  const std::string_view& expression,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:113:42: warning: unused parameter 'filename' [-Wunused-parameter]
+  113 |                  const std::string_view& filename,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:114:42: warning: unused parameter 'functionName' [-Wunused-parameter]
+  114 |                  const std::string_view& functionName,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:115:25: warning: unused parameter 'lineNumber' [-Wunused-parameter]
+  115 |                  size_t lineNumber)
+      |                         ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:43:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TracerModel.hpp:43:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/GenericTracerModel.hpp:37:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/blackoil/blackoilmodel.hh:39:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/blackoil/blackoilintensivequantities.hh:43:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/blackoil/blackoildiffusionmodule.hh:87:51: warning: unused parameter 'eclState' [-Wunused-parameter]
+   87 |     static void initFromState(const EclipseState& eclState)
+      |                                                   ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/flow/flow_blackoil.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:44:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TemperatureModel.hpp:41:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:1225:15: warning: declaration shadows a type alias in 'TpfaLinearizer<TypeTag>' [-Wshadow]
+ 1225 |         using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |               ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:126:11: note: previous declaration is here
+  126 |     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |           ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.cpp:24:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.hpp:34:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowMain.hpp:36:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:44:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TemperatureModel.hpp:41:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:83:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizergpuparams.hh:42:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixWrapper.hpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuMatrixDescription.hpp:21:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuSparseResource.hpp:98:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuSparseResource_impl.hpp:21:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:112:42: warning: unused parameter 'expression' [-Wunused-parameter]
+  112 |                  const std::string_view& expression,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:113:42: warning: unused parameter 'filename' [-Wunused-parameter]
+  113 |                  const std::string_view& filename,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:114:42: warning: unused parameter 'functionName' [-Wunused-parameter]
+  114 |                  const std::string_view& functionName,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:115:25: warning: unused parameter 'lineNumber' [-Wunused-parameter]
+  115 |                  size_t lineNumber)
+      |                         ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.cpp:24:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.hpp:34:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowMain.hpp:36:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:44:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TemperatureModel.hpp:41:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:1225:15: warning: declaration shadows a type alias in 'TpfaLinearizer<TypeTag>' [-Wshadow]
+ 1225 |         using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |               ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:126:11: note: previous declaration is here
+  126 |     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |           ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:44:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TemperatureModel.hpp:41:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:83:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizergpuparams.hh:42:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixWrapper.hpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuMatrixDescription.hpp:21:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuSparseResource.hpp:98:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/CuSparseResource_impl.hpp:21:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:112:42: warning: unused parameter 'expression' [-Wunused-parameter]
+  112 |                  const std::string_view& expression,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:113:42: warning: unused parameter 'filename' [-Wunused-parameter]
+  113 |                  const std::string_view& filename,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:114:42: warning: unused parameter 'functionName' [-Wunused-parameter]
+  114 |                  const std::string_view& functionName,
+      |                                          ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/cusparse_safe_call.hpp:115:25: warning: unused parameter 'lineNumber' [-Wunused-parameter]
+  115 |                  size_t lineNumber)
+      |                         ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/flow/flow_blackoil.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:32:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemNldd.hpp:52:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/linalg/ISTLSolverRuntimeOptionProxy.hpp:30:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/ISTLSolverGPUISTL.hpp:41:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/FlexibleSolverWrapper.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuOwnerOverlapCopy.hpp:26:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuAwareMPISender.hpp:62:13: warning: unused variable 'rank' [-Wunused-variable]
+   62 |         int rank = this->m_cpuOwnerOverlapCopy.communicator().rank();
+      |             ^~~~
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:44:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TemperatureModel.hpp:41:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:1225:15: warning: declaration shadows a type alias in 'TpfaLinearizer<TypeTag>' [-Wshadow]
+ 1225 |         using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |               ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:126:11: note: previous declaration is here
+  126 |     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |           ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.cpp:24:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.hpp:34:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowMain.hpp:36:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:32:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemNldd.hpp:52:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/linalg/ISTLSolverRuntimeOptionProxy.hpp:30:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/ISTLSolverGPUISTL.hpp:41:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/FlexibleSolverWrapper.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuOwnerOverlapCopy.hpp:26:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuAwareMPISender.hpp:62:13: warning: unused variable 'rank' [-Wunused-variable]
+   62 |         int rank = this->m_cpuOwnerOverlapCopy.communicator().rank();
+      |             ^~~~
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:32:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemNldd.hpp:52:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/linalg/ISTLSolverRuntimeOptionProxy.hpp:30:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/ISTLSolverGPUISTL.hpp:41:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/detail/FlexibleSolverWrapper.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuOwnerOverlapCopy.hpp:26:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/build/opm/simulators/linalg/gpuistl_hip/GpuAwareMPISender.hpp:62:13: warning: unused variable 'rank' [-Wunused-variable]
+   62 |         int rank = this->m_cpuOwnerOverlapCopy.communicator().rank();
+      |             ^~~~
+7 warnings generated when compiling for gfx1100.
+7 warnings generated when compiling for gfx1100.
+5 warnings generated when compiling for gfx1100.
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:44:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TemperatureModel.hpp:41:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:1225:15: warning: declaration shadows a type alias in 'TpfaLinearizer<TypeTag>' [-Wshadow]
+ 1225 |         using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |               ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:126:11: note: previous declaration is here
+  126 |     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |           ^
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.cpp:24:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/Main.hpp:34:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowMain.hpp:36:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:44:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TemperatureModel.hpp:41:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:1225:15: warning: declaration shadows a type alias in 'TpfaLinearizer<TypeTag>' [-Wshadow]
+ 1225 |         using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |               ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:126:11: note: previous declaration is here
+  126 |     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |           ^
+1 warning generated when compiling for host.
+7 warnings generated when compiling for gfx1100.
+1 warning generated when compiling for host.
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/flow/flow_blackoil.cpp:23:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/SimulatorFullyImplicit.hpp:40:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystemBlackOilReservoir.hpp:29:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/NonlinearSystem.hpp:28:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/FlowBaseProblemProperties.hpp:44:
+In file included from /home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/simulators/flow/TemperatureModel.hpp:41:
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:1225:15: warning: declaration shadows a type alias in 'TpfaLinearizer<TypeTag>' [-Wshadow]
+ 1225 |         using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |               ^
+/home/vinicius/Dev/opm-syssolver/pr/opm-simulators/opm/models/discretization/common/tpfalinearizer.hh:126:11: note: previous declaration is here
+  126 |     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
+      |           ^
+[ 18%] Linking HIP static library lib/libopmsimulators.a
+[100%] Built target opmsimulators
+[100%] Building CXX object CMakeFiles/moduleVersion.dir/opm/simulators/utils/moduleVersion.cpp.o
+[100%] Built target moduleVersion
+1 warning generated when compiling for host.
+[100%] Built target flow_libblackoil
+[100%] Linking HIP executable bin/flow_blackoil
+[100%] Built target flow_blackoil
+[  0%] Updating version information
+[  0%] Making "tests" data available in output tree
+[ 22%] Built target datafiles
+[ 22%] Built target update-version
+[100%] Built target opmsimulators
+[100%] Linking HIP executable bin/test_GpuSystemTypes
+[100%] Built target test_GpuSystemTypes
+[  0%] Updating version information
+[  0%] Making "tests" data available in output tree
+[ 22%] Built target datafiles
+[ 22%] Built target update-version
+[100%] Built target opmsimulators
+[100%] Linking HIP executable bin/test_setuppropertytree
+[100%] Built target test_setuppropertytree
+[  0%] Updating version information
+[  0%] Making "tests" data available in output tree
+[ 21%] Built target datafiles
+[ 21%] Built target update-version
+[ 97%] Built target opmsimulators
+[ 97%] Linking HIP executable bin/test_WellMatrixMerger
+[100%] Built target test_WellMatrixMerger
+[  0%] Updating version information
+[  0%] Making "tests" data available in output tree
+[ 22%] Built target datafiles
+[ 22%] Built target update-version
+[100%] Built target opmsimulators
+[100%] Linking HIP executable bin/test_SystemCprwPressureStage
+[100%] Built target test_SystemCprwPressureStage

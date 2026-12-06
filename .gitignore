@@ -5,8 +5,11 @@
 /pr/opm-*/
 /install/
 
-# Old results (pruned, kept locally) and new experiment results
-/archive/
+# Old results (pruned, kept locally; only the docs are tracked) and new
+# experiment results
+/archive/*
+!/archive/README.md
+!/archive/CONFIG_MAP.md
 /experiments/results/
 
 build/
