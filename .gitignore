@@ -1,0 +1,21 @@
+# OPM source trees, PR worktrees and their builds (separate git repos)
+/opm-common/
+/opm-grid/
+/opm-simulators/
+/pr/opm-*/
+/install/
+
+# Old results (pruned, kept locally) and new experiment results
+/archive/
+/experiments/results/
+
+build/
+__pycache__/
+/.claude/
+*.swp
+
+# LaTeX byproducts
+claude-docs/*.aux
+claude-docs/*.log
+claude-docs/*.out
+claude-docs/*.toc

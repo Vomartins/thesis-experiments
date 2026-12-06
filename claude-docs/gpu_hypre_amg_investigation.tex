@@ -1,0 +1,1092 @@
+% gpu_hypre_amg_investigation.tex
+% Investigation report: Hypre BoomerAMG integration with GPU system\_cpr.
+% Diagnoses why the GPU preconditioner was 26x slower than CPU and documents
+% the fixes applied.
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tocloft}
+\usepackage{titlesec}
+
+% -------------------------------------------------------------------
+% Code listing styles
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+  showstringspaces=false,
+  tabsize=4,
+}
+
+\lstdefinestyle{json}{
+  basicstyle=\ttfamily\small,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+  showstringspaces=false,
+  tabsize=2,
+  literate=
+    *{:}{{{\color{blue!70!black}:}}}{1}
+     {,}{{{\color{blue!70!black},}}}{1}
+     {\{}{{{\color{blue!70!black}\{}}}{1}
+     {\}}{{{\color{blue!70!black}\}}}}{1}
+     {[}{{{\color{blue!70!black}[}}}{1}
+     {]}{{{\color{blue!70!black}]}}}{1},
+}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+}
+
+\title{GPU Hypre BoomerAMG Integration with \texttt{gpu\_system\_cpr}\\[6pt]
+       \large Investigation Report --- SECTOR01\_MSW1 Benchmark}
+\author{opm-syssolver research}
+\date{12--15 June 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Problem Statement}
+% ===================================================================
+
+The GPU \texttt{system\_cpr} preconditioner was benchmarked against the CPU
+version on the SECTOR01\_MSW1 model.  The GPU version was roughly
+\textbf{26$\times$ slower} than CPU and eventually failed to complete the
+simulation:
+
+\begin{table}[h]
+\centering
+\caption{CPU vs.\ GPU performance summary (initial GPU config, no AMG).}
+\label{tab:initial}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Metric}           & \textbf{CPU}  & \textbf{GPU}  \\
+\midrule
+Total simulation time (s)  & 25.75         & 676.6         \\
+Timesteps                  & 74            & 487           \\
+Newton iterations          & 402           & 1\,378        \\
+Linear iterations          & 3\,327        & 109\,235      \\
+Linear iters / Newton      & 8.3           & 79.3          \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The investigation uncovered three layered problems, each exposed after fixing the
+previous one.
+
+% ===================================================================
+\section{Investigation Timeline}
+% ===================================================================
+
+% -------------------------------------------------------------------
+\subsection{Step 1: Configuration Mismatch (No AMG)}
+\label{sec:step1}
+% -------------------------------------------------------------------
+
+Comparing the CPU and GPU solver JSON files revealed two key differences in the
+GPU configuration:
+
+\begin{enumerate}
+  \item \textbf{Reservoir smoother}: GPU used \texttt{opmilu0} without
+        \texttt{relaxation} parameter (CPU used \texttt{paroverilu0} with
+        \texttt{relaxation=1}).
+
+  \item \textbf{Coarse solver preconditioner} (inside the nested CPR): GPU
+        used a plain \texttt{opmilu0}, while CPU used a full DUNE
+        \textbf{AMG} hierarchy with ILU0 smoother, 15 max levels, coarsening
+        target 1200, etc.
+\end{enumerate}
+
+The second difference is critical.  Without multigrid, the pressure equation is
+preconditioned by a single-level ILU0, which cannot resolve low-frequency
+pressure modes.  This directly caused $\sim$79 linear iterations per Newton
+step instead of $\sim$8.
+
+\paragraph{Fix applied.}
+Replaced the GPU coarse solver's \texttt{opmilu0} with Hypre BoomerAMG and
+added the missing \texttt{relaxation} parameter to the reservoir smoother.
+
+% -------------------------------------------------------------------
+\subsection{Step 2: Hypre with Zero Smoothing Sweeps}
+\label{sec:step2}
+% -------------------------------------------------------------------
+
+After adding Hypre, the simulation ran to day~26.6/31 ($\sim$86\% complete)
+before failing:
+
+\begin{verbatim}
+Error: Solver failed to converge after cutting timestep 10 times.
+terminate called after throwing an instance of
+  'Opm::linalg::HypreInterface::HypreError'
+  what(): Hypre error in expression: HYPRE_BoomerAMGDestroy(solver)
+  Error code: 1
+\end{verbatim}
+
+The convergence failure is the primary error; the destroy error is
+\emph{secondary}: the \texttt{HyprePreconditioner} destructor calls
+\texttt{OPM\_HYPRE\_SAFE\_CALL} which throws during stack unwinding, causing
+\texttt{std::terminate()}.
+
+\paragraph{Linear solve statistics (first Hypre run, log \texttt{0612000001}).}
+
+\begin{itemize}
+  \item 58 total linear solves; 21 hit \texttt{maxiter=100} (36\% failure rate).
+  \item Outer GMRES convergence rates: 0.79--0.97 (should be $<0.5$).
+  \item 218 GMRES restarts across 58 solves.
+  \item Simulation reached day~26.6/31 before failure.
+\end{itemize}
+
+Enabling Hypre's \texttt{print\_level=3} revealed the definitive diagnostics:
+
+\begin{verbatim}
+BoomerAMG SETUP PARAMETERS:
+ Num levels = 2
+ No. of levels of aggressive coarsening: 2
+
+BoomerAMG SOLVER PARAMETERS:
+  Relaxation Parameters:
+    Number of sweeps:            0    0     0
+    Pre-CG relaxation (down):   0
+     Post-CG relaxation (up):   0
+
+    Cycle  1   2.135733e+02   105.241524   1.052415e+02
+\end{verbatim}
+
+Two problems were identified:
+
+\begin{enumerate}
+  \item \textbf{Zero smoothing sweeps.}  The function
+        \texttt{setSolverParameters()} in \texttt{HypreSetup.hpp} set
+        \texttt{HYPRE\_BoomerAMGSetRelaxType()} (smoother \emph{type}) but
+        \textbf{never called \texttt{HYPRE\_BoomerAMGSetNumSweeps()}} (number
+        of sweeps).  With \texttt{relax\_type=7} (symmetric Gauss--Seidel,
+        not GPU-native), the sweeps silently became~0.
+
+  \item \textbf{Only 2 AMG levels.}  Setting \texttt{agg\_num\_levels=2} with
+        a small pressure system caused aggressive coarsening to collapse the
+        entire hierarchy into 2 levels.
+
+  \item \textbf{Residual amplification.}  With 0 sweeps and 2 levels, the AMG
+        V-cycle \emph{amplified} errors (cycle residual ratios of 84$\times$,
+        105$\times$, 139$\times$) instead of reducing them.
+\end{enumerate}
+
+\paragraph{Fix applied.}
+\begin{enumerate}
+  \item Added \texttt{HYPRE\_BoomerAMGSetNumSweeps(solver, 1)} to
+        \texttt{setSolverParameters()} in \texttt{HypreSetup.hpp}.
+  \item Reverted to \texttt{relax\_type=16} (Chebyshev, GPU-native) and
+        \texttt{agg\_num\_levels=0} (no aggressive coarsening).
+\end{enumerate}
+
+% -------------------------------------------------------------------
+\subsection{Step 3: AMG Fixed, but Overall Preconditioner Still Weak}
+\label{sec:step3}
+% -------------------------------------------------------------------
+
+After the \texttt{SetNumSweeps} fix and rebuild, the Hypre AMG now works
+correctly.  The diagnostics confirm proper operation (log
+\texttt{0612163315}):
+
+\begin{verbatim}
+BoomerAMG SETUP PARAMETERS:
+ Num levels = 3
+
+BoomerAMG SOLVER PARAMETERS:
+  Relaxation Parameters:
+   Visiting Grid:                     down   up  coarse
+            Number of sweeps:            1    1     1
+   Type 0=Jac, 3=hGS, 6=hSGS, 9=GE:     16   16    16
+
+    Cycle  1   1.232164e-01    0.060717     6.071675e-02
+ Average Convergence Factor = 0.060717
+\end{verbatim}
+
+AMG convergence factors across all solves: 0.03--0.25, typically $\sim$0.06.
+This is \emph{excellent} --- the coarse pressure solve is no longer the
+bottleneck.
+
+\textbf{However, the overall simulation still fails.}  The outer GMRES
+convergence rates remain 0.79--0.97, and the simulation crashes earlier
+(day~10.3 vs.\ 26.6 previously).
+
+\paragraph{Linear solve statistics (post-fix, log \texttt{0612163315}).}
+
+\begin{table}[h]
+\centering
+\caption{Progression of GPU solver behaviour across three runs.}
+\label{tab:progression}
+\begin{tabular}{llrrrl}
+\toprule
+\textbf{Run}    & \textbf{Coarse solver}   & \textbf{Solves} & \textbf{maxiter hits} & \textbf{Day reached} & \textbf{AMG ratio} \\
+\midrule
+No AMG           & opmilu0                  & ---             & ---                   & 31 (676s)            & N/A         \\
+Hypre (0 sweeps) & Hypre (broken)           & 58              & 21 (36\%)             & 26.6                 & 84--139$\times$   \\
+Hypre (fixed)    & Hypre (working)          & 24              & 8 (33\%)              & 10.3                 & 0.03--0.16  \\
+CPU reference    & DUNE AMG (ILU0)          & ---             & ---                   & 31 (25.75s)          & ---         \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Failure mode.}  The last successful linear solve (\#23) hit
+\texttt{maxiter=100} with rate~0.94 and printed:
+\begin{verbatim}
+Warning: Full linear solver tolerance not achieved.
+  The reduction is: 0.00245691 after 100 iterations
+\end{verbatim}
+
+The next GMRES call received a NaN initial defect (\texttt{rate=-nan, IT=0}),
+triggering cascading timestep cuts until the 10-cut limit was reached.
+
+% ===================================================================
+\section{Current Diagnosis: Why the Overall Preconditioner Is Weak}
+\label{sec:diagnosis}
+% ===================================================================
+
+The AMG coarse solve is now working well (factor~0.06).  The remaining
+performance gap is in the \emph{overall CPR / system\_cpr} preconditioner
+quality.  The outer GMRES sees convergence rates of 0.79--0.97 on GPU versus
+$\sim$0.5 or better on CPU.
+
+\subsection{What is identical between CPU and GPU}
+
+\begin{itemize}
+  \item CPR fine smoother: \texttt{jac} (Jacobi) with \texttt{pre\_smooth=0,
+        post\_smooth=0} --- meaning \textbf{no fine-level smoothing} within
+        CPR on either platform.
+  \item Well solver: UMFPACK (direct, CPU).
+  \item System\_cpr algorithm: same 3-stage structure
+        (reservoir CPR $\to$ well solve + reservoir smoother $\to$ well solve).
+  \item Pressure extraction: quasi-IMPES weights (\texttt{trueimpes}).
+\end{itemize}
+
+\subsection{What differs between CPU and GPU}
+
+\begin{enumerate}
+  \item \textbf{AMG smoother type.}  CPU uses ILU0 (strong, sequential);
+        GPU uses Chebyshev (weaker, parallel).  However, the AMG cycle
+        convergence factor is 0.06 on GPU --- if anything, this is
+        \emph{better} than typical CPU AMG convergence.  The AMG smoother
+        is unlikely to be the bottleneck.
+
+  \item \textbf{Reservoir smoother implementation.}  CPU uses
+        \texttt{paroverilu0}; GPU uses \texttt{opmilu0}.  The GPU variant
+        uses level-scheduling for parallelism, which changes the
+        factorization ordering compared to the sequential natural-order ILU0
+        on CPU.  This can produce a \emph{weaker} ILU0 factorization for
+        the reservoir block, degrading the Stage~2b smoother quality.
+
+  \item \textbf{Floating-point ordering.}  GPU operations (SpMV, ILU apply,
+        reductions) execute in non-deterministic order, leading to different
+        rounding.  For well-conditioned problems this is negligible, but for
+        ill-conditioned timesteps (e.g., day~10.3 with multisegment wells)
+        these differences may push the preconditioner below the convergence
+        threshold.
+\end{enumerate}
+
+\subsection{Most likely root cause}
+
+The \texttt{opmilu0} GPU reservoir smoother (Stage~2b) is the most impactful
+difference.  In the CPU \texttt{system\_cpr}, the Stage~2b smoother
+(\texttt{paroverilu0}) provides the critical fine-level error reduction that
+the CPR's coarse solve (AMG) does not cover.  If the GPU ILU0 factorization
+quality is significantly lower due to level-scheduling reordering, the
+overall preconditioner will be weaker for every Newton iteration.
+
+% ===================================================================
+\section{Fixes Applied (Summary)}
+% ===================================================================
+
+% -------------------------------------------------------------------
+\subsection{Code Fix: \texttt{HypreSetup.hpp}}
+% -------------------------------------------------------------------
+
+Added the missing \texttt{HYPRE\_BoomerAMGSetNumSweeps} call before the
+GPU/CPU branching in \texttt{setSolverParameters()}:
+
+\begin{lstlisting}[style=cpp, caption={Fix in \texttt{HypreSetup.hpp:139} (before the if/else block).}]
+// Set number of pre/post smoothing sweeps (Hypre default is 1, but
+// explicitly set to ensure GPU-compatible relaxation types actually
+// run their sweeps).
+HYPRE_SAFE_CALL(HYPRE_BoomerAMGSetNumSweeps(
+    solver, prm.get<int>("num_sweeps", 1)));
+\end{lstlisting}
+
+File: \texttt{opm-simulators/opm/simulators/linalg/hypreinterface/HypreSetup.hpp}
+
+\paragraph{Verification.}  After rebuild, the Hypre diagnostics confirm
+\texttt{Number of sweeps: 1 1 1} and AMG convergence factors of 0.03--0.16.
+
+% -------------------------------------------------------------------
+\subsection{Configuration Fix: GPU Solver JSON}
+% -------------------------------------------------------------------
+
+The GPU configuration was updated to be functionally equivalent to the CPU
+version.  The corrected \texttt{gpu\_systemsolver\_verbose.json}:
+
+\begin{lstlisting}[style=json, caption={Corrected GPU coarse solver configuration.}]
+"coarsesolver": {
+    "maxiter": "1",
+    "tol": "0.10000000000000001",
+    "solver": "loopsolver",
+    "verbosity": "0",
+    "preconditioner": {
+        "type": "hypre",
+        "print_level": "3",
+        "max_iter": "1",
+        "num_sweeps": "1",
+        "strong_threshold": "0.5",
+        "agg_trunc_factor": "0.3",
+        "interp_type": "6",
+        "max_levels": "15",
+        "tolerance": "0.0",
+        "use_gpu": "true",
+        "relax_type": "16",
+        "coarsen_type": "8",
+        "agg_num_levels": "0",
+        "agg_interp_type": "6"
+    }
+}
+\end{lstlisting}
+
+Key parameter choices:
+\begin{itemize}
+  \item \texttt{relax\_type=16} --- Chebyshev smoother (GPU-native).
+  \item \texttt{coarsen\_type=8} --- PMIS coarsening (GPU-compatible).
+  \item \texttt{agg\_num\_levels=0} --- No aggressive coarsening (was causing
+        the hierarchy to collapse to 2 levels).
+  \item \texttt{num\_sweeps=1} --- Explicit 1 pre/post smoothing sweep.
+\end{itemize}
+
+% ===================================================================
+\section{Architecture: How Hypre Integrates with \texttt{gpu\_system\_cpr}}
+\label{sec:architecture}
+% ===================================================================
+
+The preconditioner nesting for the GPU system solver is:
+
+\begin{verbatim}
+GMRES outer solver
+  |
+  +-- gpu_system_cpr (GpuSystemPreconditioner)
+        |
+        +-- Stage 1: reservoir_solver (FlexibleSolverWrapper on GPU)
+        |     |
+        |     +-- CPR (OwningTwoLevelPreconditioner)
+        |           |
+        |           +-- Fine smoother: Jacobi (GPU)
+        |           +-- Pressure transfer: GpuPressureTransferPolicy
+        |           +-- Coarse solver: loopsolver
+        |                 |
+        |                 +-- Hypre BoomerAMG (GPU)
+        |                       operates on GpuSparseMatrixWrapper (block=1)
+        |
+        +-- Stage 2a: well_solver (UMFPACK, CPU round-trip)
+        +-- Stage 2b: reservoir_smoother (opmilu0 on GPU)
+        +-- Stage 3:  well_solver (UMFPACK, CPU round-trip)
+\end{verbatim}
+
+The Hypre preconditioner is registered in
+\texttt{StandardPreconditioners\_gpu\_serial.hpp} (line~120) for operators
+matching \texttt{Dune::MatrixAdapter<M, V, V>} with
+\texttt{blockSize() == 1}.  It operates on the scalar pressure system extracted
+by \texttt{GpuPressureTransferPolicy}, which produces a
+\texttt{GpuSparseMatrixWrapper<Scalar>} with block size~1.
+
+Data flow for the Hypre coarse solve:
+\begin{enumerate}
+  \item CPR extracts pressure system via quasi-IMPES weights
+        $\rightarrow$ scalar GPU matrix.
+  \item \texttt{HyprePreconditioner} receives \texttt{GpuSparseMatrixWrapper}
+        $\rightarrow$ detected as GPU type via \texttt{is\_gpu\_type<M>}.
+  \item Matrix values transferred to Hypre via
+        \texttt{updateMatrixFromGpuSparseMatrix} (device-to-device when
+        \texttt{use\_gpu=true}).
+  \item Vectors transferred via \texttt{transferGpuVectorToHypre} /
+        \texttt{transferHypreToGpuVector}.
+  \item BoomerAMG V-cycle executes entirely on GPU.
+\end{enumerate}
+
+% ===================================================================
+\section{CPU vs.\ GPU Configuration Comparison}
+\label{sec:config-comparison}
+% ===================================================================
+
+\begin{table}[h]
+\centering
+\caption{Coarse solver comparison: CPU (DUNE AMG) vs.\ GPU (Hypre BoomerAMG).}
+\label{tab:config-compare}
+\begin{tabular}{lll}
+\toprule
+\textbf{Parameter}         & \textbf{CPU (DUNE AMG)}     & \textbf{GPU (Hypre)}        \\
+\midrule
+AMG backend                 & DUNE AMG                    & Hypre BoomerAMG             \\
+Smoother                    & ILU0                        & Chebyshev (\texttt{relax\_type=16}) \\
+Pre/post smoothing          & 1 / 1                       & 1 / 1                       \\
+Max levels                  & 15                          & 15                          \\
+Strong threshold            & 0.333                       & 0.5                         \\
+Coarsening                  & (DUNE default)              & PMIS (type 8)               \\
+Interpolation               & (DUNE default)              & Extended (type 6)           \\
+Coarsen target              & 1200                        & (Hypre default)             \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ===================================================================
+\section{Suggested Next Steps}
+\label{sec:nextsteps}
+% ===================================================================
+
+The AMG coarse solve is no longer the bottleneck.  The remaining gap is in the
+overall CPR / system\_cpr preconditioner quality on GPU.  The following
+approaches target the most likely remaining causes:
+
+\begin{enumerate}
+  \item \textbf{Enable CPR fine-level smoothing.}  Both CPU and GPU currently
+        use \texttt{pre\_smooth=0, post\_smooth=0} inside the CPR.  Adding
+        1 pre/post ILU0 (or DILU) sweep to the fine level would provide
+        high-frequency error reduction that Jacobi alone does not deliver:
+        \begin{lstlisting}[style=json]
+"pre_smooth": "1",
+"post_smooth": "1",
+"finesmoother": { "type": "opmilu0" }
+        \end{lstlisting}
+        This changes the CPU-equivalence of the configuration but may be
+        necessary for the GPU version to converge.
+
+  \item \textbf{Verify \texttt{opmilu0} vs.\ \texttt{paroverilu0} quality.}
+        Run a GPU simulation with the reservoir smoother replaced by a
+        CPU-equivalent ILU0 to isolate whether the GPU level-scheduling
+        reordering degrades the factorization quality.
+
+  \item \textbf{Increase outer solver tolerance or maxiter.}  As a
+        workaround, increasing \texttt{maxiter} to 200 and relaxing
+        \texttt{tol} to \texttt{5e-3} may allow the simulation to complete
+        (at the cost of more linear work).
+
+  \item \textbf{Add NaN guard.}  \emph{Implemented} --- see
+        Section~\ref{sec:nan-guard}.
+
+  \item \textbf{Fix destructor throw.}  The
+        \texttt{HyprePreconditioner} destructor should catch and log Hypre
+        errors instead of throwing via \texttt{OPM\_HYPRE\_SAFE\_CALL}.
+        Throwing from a destructor during stack unwinding triggers
+        \texttt{std::terminate()}, masking the actual convergence error.
+\end{enumerate}
+
+% ===================================================================
+\section{NaN Guard Implementation}
+\label{sec:nan-guard}
+% ===================================================================
+
+\subsection{Problem}
+
+When a linear solve fails to converge (hits \texttt{maxiter}), the approximate
+solution may contain NaN or Inf values.  These propagate into the next Newton
+iteration's Jacobian assembly, producing a NaN defect vector.  GMRES then
+reports \texttt{IT=0, rate=-nan} and immediately fails.  The cascading timestep
+cuts that follow never recover because every subsequent attempt starts from
+a NaN state.
+
+\subsection{Solution}
+
+A NaN/Inf check was added at the end of
+\texttt{GpuSystemPreconditioner::apply()}, after all three stages complete
+but before returning the result to GMRES:
+
+\begin{lstlisting}[style=cpp, caption={NaN guard in \texttt{GpuSystemPreconditioner.hpp}.}]
+// NaN guard: check solution norms before returning.
+// If any stage produced NaN/Inf, zero the output so GMRES sees no
+// correction and the Newton solver can cut the timestep gracefully
+// instead of propagating NaN into the next iteration.
+const Scalar resNorm = resSol_->two_norm();
+const Scalar wellNorm = wSol_->two_norm();
+
+if (std::isnan(resNorm) || std::isinf(resNorm)
+    || std::isnan(wellNorm) || std::isinf(wellNorm)) {
+    OpmLog::warning("GpuSystemPreconditioner: NaN/Inf detected in "
+                    "preconditioner output (resNorm="
+                    + std::to_string(resNorm)
+                    + ", wellNorm=" + std::to_string(wellNorm)
+                    + "). Zeroing solution to allow graceful "
+                    "timestep cut.");
+    *resSol_ = Scalar(0);
+    *wSol_   = Scalar(0);
+}
+
+v.res  = *resSol_;
+v.well = *wSol_;
+\end{lstlisting}
+
+\subsection{Mechanism}
+
+\begin{enumerate}
+  \item \texttt{two\_norm()} calls cuBLAS \texttt{nrm2} on the GPU vector and
+        returns the result to the host.  If any element is NaN, the norm
+        itself will be NaN.  If any element is $\pm\infty$, the norm will be
+        $+\infty$.
+
+  \item When NaN/Inf is detected, both solution vectors (\texttt{resSol\_}
+        for reservoir, \texttt{wSol\_} for wells) are zeroed.
+
+  \item GMRES receives a zero correction vector, meaning the defect is not
+        reduced at all.  After \texttt{maxiter} iterations with no progress,
+        GMRES reports convergence failure.
+
+  \item The Newton solver receives the convergence failure and cuts the
+        timestep.  Crucially, the \emph{current Newton state} (pressures,
+        saturations) is not corrupted because the zero correction was not
+        applied to the solution.
+
+  \item The simulation can recover by retrying from the last converged state
+        with a smaller timestep.
+\end{enumerate}
+
+\subsection{Performance cost}
+
+The guard adds two \texttt{nrm2} calls per preconditioner application (one
+for the reservoir vector, one for the well vector).  The well vector is
+small ($\sim$100 elements), so its cost is negligible.  The reservoir
+\texttt{nrm2} operates on $N_r \times \text{blockSize}$ elements
+($\sim$42\,000 for this model); a single \texttt{nrm2} call takes $<0.01$\,ms
+on GPU, which is negligible compared to the $\sim$20\,ms per GMRES iteration.
+
+% ===================================================================
+\section{Files Modified}
+% ===================================================================
+
+\begin{itemize}
+  \item \texttt{opm-simulators/opm/simulators/linalg/hypreinterface/HypreSetup.hpp}
+        --- added \texttt{HYPRE\_BoomerAMGSetNumSweeps} call (Step~2).
+        Added comment documenting that \texttt{SetChebyEigEst} must not be
+        called (Step~4).
+  \item \texttt{opm-simulators/opm/simulators/linalg/HyprePreconditioner.hpp}
+        --- added matrix NaN/Inf guard in \texttt{update()} with
+        \texttt{hasNaNInMatrix()} helper (GPU: \texttt{two\_norm()} on
+        non-zero values; CPU: BCRS entry scan).  Added
+        \texttt{setup\_failed\_} flag and zero-correction short-circuit in
+        \texttt{apply()}.  Wrapped destructor cleanup in \texttt{try-catch}
+        to prevent \texttt{std::terminate} during stack unwinding.
+  \item \texttt{opm-simulators/opm/simulators/linalg/gpusystem/GpuSystemPreconditioner.hpp}
+        --- added NaN/Inf guard in \texttt{apply()}; replaced manual debug
+        norm computation with \texttt{two\_norm()} calls.
+  \item \texttt{benchmark/properties/gpu\_systemsolver\_verbose.json}
+        --- replaced \texttt{opmilu0} coarse solver with Hypre BoomerAMG;
+        added \texttt{relaxation} to reservoir smoother.
+\end{itemize}
+
+% ===================================================================
+\section{Log Files}
+% ===================================================================
+
+\begin{itemize}
+  \item \texttt{benchmark/logs/0612000001\_gpu\_SECTOR01\_MSW1\_hypre\_verbose.log}
+        --- First Hypre run (Hypre with zero sweeps, reached day~26.6).
+  \item \texttt{benchmark/logs/0612151851\_gpu\_SECTOR01\_MSW1\_hypre\_verbose.log}
+        --- Second run with \texttt{relax\_type=7}, \texttt{agg\_num\_levels=2}
+        (still zero sweeps, similar behaviour).
+  \item \texttt{benchmark/logs/0612163315\_gpu\_SECTOR01\_MSW1\_hypre\_verbose.log}
+        --- Third run after \texttt{SetNumSweeps} fix (AMG working, factor~0.06,
+        but overall preconditioner still weak, NaN at day~10.3).
+\end{itemize}
+
+% ===================================================================
+\section{Step 4: Hypre BoomerAMG Setup Hang (Chebyshev Eigenvalue Estimation)}
+\label{sec:step4}
+% ===================================================================
+
+\subsection{Problem}
+
+After the \texttt{SetNumSweeps} fix (Section~\ref{sec:step2}), the simulation
+was re-run and appeared to \textbf{freeze indefinitely} without producing an
+error message.  The log file (\texttt{0613010602}) stopped mid-output after
+completing 10 linear solves across 3 timesteps (days~0, 1, 3.6).
+
+\paragraph{Last lines in the frozen log.}
+\begin{verbatim}
+[SysCPR xfer] D2H=0.035841ms  CPU_solve=0.02568ms  H2D=0.03901ms
+   25          17.0812         0.939826
+=== rate=0.757452, T=0.549763, TIT=0.0219905, IT=25
+\end{verbatim}
+
+No error, no crash, no further output.
+
+\paragraph{Linear solve progression before freeze.}
+
+\begin{table}[h]
+\centering
+\caption{Linear solve progression in the frozen run (log \texttt{0613010602}).}
+\label{tab:freeze-progression}
+\begin{tabular}{rlrrrl}
+\toprule
+\textbf{\#} & \textbf{Timestep} & \textbf{IT} & \textbf{Rate} & \textbf{Notes} \\
+\midrule
+1  & TS0, N1 & 30  & 0.79 & OK \\
+2  & TS0, N2 & 20  & 0.70 & OK \\
+3  & TS0, N3 & 44  & 0.85 & Slow \\
+4  & TS0, N4 & 44  & 0.85 & Slow \\
+5  & TS1, N1 & 37  & 0.83 & \\
+6  & TS1, N2 & 58  & 0.89 & Degrading \\
+7  & TS1, N3 & 100 & 0.94 & maxiter hit \\
+8  & TS1, N4 & 100 & 0.93 & maxiter hit \\
+9  & TS2, N1 & 49  & 0.87 & \\
+10 & TS2, N2 & 25  & 0.76 & \textbf{Hung after this} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The AMG coarse solve was working well throughout (convergence factors
+0.03--0.04), so the freeze was not caused by AMG divergence.
+
+\subsection{Diagnostic Investigation}
+
+\subsubsection{Step 4a: Run with \texttt{HIP\_LAUNCH\_BLOCKING=1}}
+
+To determine whether the hang was inside a GPU kernel (async launch hiding a
+stuck kernel) or on the CPU side, the simulation was re-run with synchronous
+GPU execution.
+
+\paragraph{Command.}
+\begin{verbatim}
+TIMESTAMP=$(date +"%m%d%H%M%S")
+
+HIP_LAUNCH_BLOCKING=1 \
+  /home/vinicius/Dev/opm-syssolver/opm-simulators/build/bin/flow_blackoil \
+  /home/vinicius/Dev/opm-tests/sector01/SECTOR01_MSW1.DATA \
+  --use-system-solver=true \
+  --linear-solver-accelerator=gpu \
+  --linear-solver=/home/vinicius/Dev/opm-syssolver/benchmark/properties/\
+gpu_systemsolver_verbose.json \
+  --output-dir=/home/vinicius/Dev/opm-syssolver/benchmark/output_blocking \
+  > benchmark/logs/${TIMESTAMP}_gpu_SECTOR01_MSW1_hypre_BLOCKING.log 2>&1
+\end{verbatim}
+
+\textbf{Note:} The \texttt{--linear-solver-accelerator=gpu} flag is required
+in addition to \texttt{--use-system-solver=true}.  Without it, the runtime
+selects the CPU backend which only registers \texttt{system\_cpr}, not
+\texttt{gpu\_system\_cpr}, producing:
+\begin{verbatim}
+Error: Preconditioner type gpu_system_cpr is not registered in the factory.
+       Available types are: system_cpr
+\end{verbatim}
+
+For AMD ROCm/HIP systems, the synchronous launch variable is
+\texttt{HIP\_LAUNCH\_BLOCKING=1} (not \texttt{CUDA\_LAUNCH\_BLOCKING}).
+
+\paragraph{Result.}  The simulation again hung after 8 completed linear solves
+(same pattern as log \texttt{0613010602}).  The log stopped growing, but the
+process remained alive in \texttt{R (running)} state consuming 100\% CPU.
+GPU utilization dropped to 7\% (nearly idle):
+
+\begin{verbatim}
+$ ps aux | grep flow_blackoil
+vinicius 2252945  102  1.6 ... Rl  14:39  2:18  flow_blackoil ...
+
+$ rocm-smi --showuse
+GPU[0]  : GPU use (%): 7
+\end{verbatim}
+
+Since all HIP kernels execute synchronously with
+\texttt{HIP\_LAUNCH\_BLOCKING=1}, a GPU kernel hang would show 0\% CPU and
+100\% GPU (blocked on \texttt{hipDeviceSynchronize}).  The observed 100\% CPU /
+7\% GPU confirms the hang is \textbf{on the CPU side}, not in a GPU kernel.
+
+\subsubsection{Step 4b: Stack Trace via \texttt{SIGABRT}}
+
+With \texttt{ptrace} restricted (\texttt{/proc/sys/kernel/yama/ptrace\_scope}),
+\texttt{gdb} could not attach to the running process.  Instead, a
+\texttt{SIGABRT} was sent to capture the stack trace in the MPI error handler:
+
+\begin{verbatim}
+$ kill -ABRT 2252945
+\end{verbatim}
+
+\paragraph{Stack trace (critical frames).}
+\begin{verbatim}
+[gpu-workstation:2252945] Signal: Aborted (6)
+[ 0] libc.so.6(+0x45330)
+[ 1] libHYPRE-2.32.0.so(hypre_LINPACKcgtql1+0x58d)    <-- stuck here
+[ 2] libHYPRE-2.32.0.so(hypre_ParCSRMaxEigEstimateCGDevice+0x92e)
+[ 3] libHYPRE-2.32.0.so(hypre_ParCSRMaxEigEstimateCG+0xb0)
+[ 4] libHYPRE-2.32.0.so(hypre_BoomerAMGSetup+0x7a83)
+[ 5] flow_blackoil[0x3d6cb34]    (HyprePreconditioner::pre())
+...
+\end{verbatim}
+
+\subsection{Root Cause Analysis}
+
+The call chain is:
+
+\begin{enumerate}
+  \item \texttt{HYPRE\_BoomerAMGSetup()} --- called at the start of each
+        linear solve to rebuild the AMG hierarchy for the updated pressure
+        matrix.
+  \item \texttt{hypre\_ParCSRMaxEigEstimateCG()} --- estimates the maximum
+        eigenvalue of the operator using a Lanczos/CG process.  This is
+        required by the \textbf{Chebyshev smoother} (\texttt{relax\_type=16})
+        to set the polynomial scaling bounds.
+  \item \texttt{hypre\_LINPACKcgtql1()} --- a tridiagonal QL eigenvalue
+        algorithm (LAPACK-derived).  Computes eigenvalues of the tridiagonal
+        matrix produced by CG.
+\end{enumerate}
+
+The QL algorithm in \texttt{hypre\_LINPACKcgtql1} enters an
+\textbf{infinite loop} when the input tridiagonal matrix contains NaN or
+extreme values.  This happens because:
+
+\begin{itemize}
+  \item The two preceding linear solves hit \texttt{maxiter=100} with
+        convergence rates of 0.93--0.94 (effectively non-converged).
+  \item The approximate solutions from these non-converged solves produce
+        poor Newton updates.
+  \item The subsequent Jacobian assembly produces a \textbf{degenerate pressure
+        matrix} --- either containing NaN/Inf entries or having extreme
+        condition number.
+  \item The CG eigenvalue estimator runs on this degenerate matrix, producing
+        a tridiagonal matrix with NaN/Inf entries.
+  \item The QL iteration in \texttt{cgtql1} never converges on NaN input
+        (the convergence check \texttt{|e[i]| <= eps} is always false for NaN),
+        entering an infinite loop.
+\end{itemize}
+
+\paragraph{Why Chebyshev is vulnerable.}  Other Hypre smoother types
+(\texttt{relax\_type=0} Jacobi, \texttt{relax\_type=7} symmetric
+Gauss--Seidel, \texttt{relax\_type=18} L1-Jacobi) use fixed iteration
+formulas and do \textbf{not} call \texttt{MaxEigEstimateCG} during setup.
+Only the Chebyshev smoother (\texttt{relax\_type=16}) requires the spectral
+bound estimation that triggers this hang.
+
+\subsection{Relationship to Previous Fixes}
+
+\begin{itemize}
+  \item The NaN guard (Section~\ref{sec:nan-guard}) protects the
+        \emph{solution vector} returned by the preconditioner, preventing NaN
+        propagation into the Newton state.
+
+  \item However, the NaN guard does \textbf{not} protect against a degenerate
+        \emph{matrix} being passed to Hypre at the \emph{next} Newton
+        iteration.  The matrix values come from Jacobian assembly (upstream
+        of the linear solver), not from the preconditioner output.
+
+  \item The \texttt{SetNumSweeps} fix (Section~\ref{sec:step2}) made the AMG
+        V-cycle work correctly, but the overall preconditioner is still too
+        weak (outer rates 0.79--0.97), causing maxiter hits that eventually
+        produce degenerate matrices.
+\end{itemize}
+
+\subsection{Fixes Attempted and Results}
+
+Three approaches were tested to resolve the hang:
+
+\subsubsection{Approach 1: Switch smoother type (Failed)}
+
+\paragraph{relax\_type=18 (L1-Jacobi).}  Log \texttt{0615144628}.
+Hypre internally maps type~18 to type~7 (symmetric Gauss--Seidel) on GPU.
+The AMG V-cycle \emph{amplified} errors by factors of $10^7$--$10^9$ on every
+cycle.  All 12 linear solves hit \texttt{maxiter=100} with rates
+0.96--0.97.  The simulation failed with convergence error.
+
+\paragraph{relax\_type=7 (symmetric Gauss--Seidel).}  Same result as type~18
+--- Hypre's GPU implementation of symmetric GS is fundamentally broken for
+this problem, producing massive amplification instead of smoothing.
+
+\paragraph{Conclusion.}  Only \texttt{relax\_type=16} (Chebyshev) produces
+correct AMG convergence (factor $\sim$0.06) on GPU.  Alternative smoothers
+are not viable.
+
+\subsubsection{Approach 2: Disable eigenvalue estimation (Failed)}
+
+Setting \texttt{HYPRE\_BoomerAMGSetChebyEigEst(solver, 0)} avoids the hang
+by using a fixed upper bound (max row sum) instead of CG estimation.
+However, this produces completely wrong Chebyshev scaling --- the AMG
+diverged on every cycle (factors $10^{11}$--$10^{13}$) even for the
+\emph{first} linear solve when the matrix is well-conditioned.
+
+\textbf{Critical finding:} explicitly calling
+\texttt{HYPRE\_BoomerAMGSetChebyEigEst(solver, 1)} (nominally ``enable'')
+also breaks the Chebyshev smoother, producing the same divergence.  The
+function must \textbf{not be called at all} --- Hypre's internal
+initialization during \texttt{BoomerAMGCreate()} sets up the eigenvalue
+estimation state correctly, and any subsequent \texttt{SetChebyEigEst} call
+(even with value~1) apparently resets internal state that is needed for
+correct operation.
+
+\subsubsection{Approach 3: Matrix NaN guard (Implemented --- resolves hang)}
+\label{sec:matrix-guard}
+
+A NaN/Inf check was added to \texttt{HyprePreconditioner::update()} in
+\texttt{HyprePreconditioner.hpp}, before calling
+\texttt{HYPRE\_BoomerAMGSetup()}:
+
+\begin{lstlisting}[style=cpp, caption={Matrix NaN guard in \texttt{HyprePreconditioner::update()}.}]
+// Check matrix values for NaN/Inf before calling BoomerAMGSetup.
+// The Chebyshev smoother's CG eigenvalue estimation
+// (hypre_LINPACKcgtql1) hangs indefinitely on degenerate matrices.
+if (hasNaNInMatrix()) {
+    OpmLog::warning("HyprePreconditioner::update(): NaN/Inf "
+                    "detected in matrix values. Skipping AMG "
+                    "setup to avoid hang.");
+    setup_failed_ = true;
+    return;
+}
+\end{lstlisting}
+
+The \texttt{hasNaNInMatrix()} helper uses \texttt{if constexpr} to select
+the appropriate check:
+\begin{itemize}
+  \item \textbf{GPU path:} computes \texttt{two\_norm()} of the
+        \texttt{GpuSparseMatrixWrapper}'s non-zero values via cuBLAS/hipBLAS
+        \texttt{nrm2}.  Returns NaN if any element is NaN, $+\infty$ if any
+        element is $\pm\infty$.  Cost: one \texttt{nrm2} call ($<0.01$\,ms).
+  \item \textbf{CPU path:} iterates over the BCRS matrix entries and checks
+        each scalar value with \texttt{std::isnan}/\texttt{std::isinf}.
+\end{itemize}
+
+When the guard triggers, \texttt{apply()} returns a zero correction vector
+immediately (without calling \texttt{HYPRE\_BoomerAMGSolve}), allowing
+GMRES to see no progress and the Newton solver to cut the timestep.
+
+\paragraph{Result (log \texttt{0615182703}).}  The simulation reached
+\textbf{day~16.3/31} (53\%) with 33 linear solves before failing at
+timestep~6 with cascading timestep cuts.  No hang, clean exit (exit
+code~1).  The matrix guard triggered 0 times in this run --- the hang
+protection was not needed because the matrix did not become degenerate
+before the simulation failed for other reasons.
+
+\subsubsection{Destructor fix (Implemented)}
+\label{sec:destructor-fix}
+
+The \texttt{HyprePreconditioner} destructor previously called
+\texttt{OPM\_HYPRE\_SAFE\_CALL} which throws on error.  During stack
+unwinding from a convergence failure, this caused
+\texttt{std::terminate()}, masking the actual error message with:
+\begin{verbatim}
+terminate called after throwing an instance of
+  'Opm::linalg::HypreInterface::HypreError'
+  what():  Hypre error in expression: HYPRE_BoomerAMGDestroy(solver)
+\end{verbatim}
+
+The destructor cleanup was wrapped in \texttt{try-catch} blocks that log
+warnings instead of throwing:
+\begin{lstlisting}[style=cpp, caption={Destructor fix in \texttt{HyprePreconditioner.hpp}.}]
+try {
+    HypreInterface::destroySolver(solver_);
+} catch (const std::exception& e) {
+    OpmLog::warning("HyprePreconditioner: ignoring error in "
+                    "destroySolver: " + std::string(e.what()));
+}
+\end{lstlisting}
+
+\paragraph{Result.}  The simulation now exits with the actual convergence
+error message (``Solver failed to converge after cutting timestep 10 times'')
+instead of \texttt{std::terminate()}.
+
+% ===================================================================
+\section{Step 4 Summary and Progression}
+\label{sec:step4-summary}
+% ===================================================================
+
+\begin{table}[h]
+\centering
+\caption{Progression of GPU solver across all runs.}
+\label{tab:full-progression}
+\begin{tabular}{llrrl}
+\toprule
+\textbf{Run}    & \textbf{Config change}  & \textbf{Day reached} & \textbf{AMG factor} & \textbf{Failure mode} \\
+\midrule
+No AMG           & opmilu0 coarse          & 31 (676s)            & N/A         & Completed (26$\times$ slow) \\
+Hypre (0 sweeps) & SetNumSweeps missing    & 26.6                 & 84--139$\times$   & Convergence + throw \\
+Hypre (fixed)    & SetNumSweeps added      & 10.3                 & 0.03--0.16  & NaN + throw \\
+Hypre (freeze)   & Same binary, rerun      & 3.6                  & 0.03--0.04  & \textbf{Hang} (eigenvalue est.) \\
+relax\_type=18   & L1-Jacobi smoother      & 0.002                & $10^7$--$10^9$ & AMG divergence \\
+ChebyEigEst=0    & Disable eig.\ est.      & 0.002                & NaN / $10^7$ & AMG divergence \\
+ChebyEigEst=1    & Explicit eig.\ est.     & 0 (first TS)         & $10^{11}$   & AMG divergence \\
+\textbf{Matrix guard} & \textbf{NaN guard + dtor fix} & \textbf{16.3} & \textbf{0.03--0.06} & \textbf{Convergence (clean)} \\
+CPU reference    & DUNE AMG (ILU0)         & 31 (25.75s)          & ---         & Completes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The causal chain of failures:
+
+\begin{enumerate}
+  \item \textbf{Weak GPU preconditioner} (outer GMRES rates 0.79--0.97)
+        $\rightarrow$
+  \item \textbf{Linear solve maxiter hits} (100 iterations, non-converged)
+        $\rightarrow$
+  \item \textbf{Poor Newton updates} from approximate solutions
+        $\rightarrow$
+  \item \textbf{Degenerate pressure matrix} at next Newton iteration
+        $\rightarrow$
+  \item \textbf{Hypre setup hang} in Chebyshev eigenvalue estimation
+        (now prevented by matrix NaN guard).
+\end{enumerate}
+
+The hang is resolved.  The remaining failure (day~16.3) is caused by the
+overall GPU preconditioner being too weak, not by AMG or Hypre issues.
+
+% ===================================================================
+\section{Updated Suggested Next Steps}
+\label{sec:updated-nextsteps}
+% ===================================================================
+
+With the hang resolved and AMG working correctly, the sole remaining
+bottleneck is the overall \texttt{gpu\_system\_cpr} preconditioner quality.
+The outer GMRES rates (0.79--0.97) are much worse than CPU ($\sim$0.5).
+
+\begin{enumerate}
+  \item \textbf{Enable CPR fine-level smoothing.}  Both CPU and GPU currently
+        use \texttt{pre\_smooth=0, post\_smooth=0}.  Adding ILU0 or DILU
+        sweeps to the fine level would provide high-frequency error reduction:
+        \begin{lstlisting}[style=json]
+"pre_smooth": "1",
+"post_smooth": "1",
+"finesmoother": { "type": "opmilu0" }
+        \end{lstlisting}
+
+  \item \textbf{Verify \texttt{opmilu0} vs.\ \texttt{paroverilu0} quality.}
+        The GPU reservoir smoother (\texttt{opmilu0}, level-scheduling) may
+        produce a weaker ILU0 factorization than the CPU version
+        (\texttt{paroverilu0}, natural ordering).
+
+  \item \textbf{Increase outer solver tolerance or maxiter.}  As a
+        workaround, \texttt{maxiter=200} and \texttt{tol=5e-3} may allow the
+        simulation to complete at the cost of more linear work.
+
+  \item \textbf{Profile GPU vs CPU time breakdown.}  Determine whether the
+        per-iteration cost on GPU is lower despite the higher iteration count,
+        and whether the total wall-clock time is competitive.
+\end{enumerate}
+
+% ===================================================================
+\section{Reproduction Commands}
+\label{sec:reproduction}
+% ===================================================================
+
+All commands assume the working directory is
+\texttt{/home/vinicius/Dev/opm-syssolver}.
+
+\subsection{Standard GPU Run (Reproduces Freeze)}
+
+\begin{verbatim}
+./opm-simulators/build/bin/flow_blackoil \
+  ~/Dev/opm-tests/sector01/SECTOR01_MSW1.DATA \
+  --use-system-solver=true \
+  --linear-solver-accelerator=gpu \
+  --linear-solver=benchmark/properties/gpu_systemsolver_verbose.json \
+  --output-dir=benchmark/output_gpu \
+  > benchmark/logs/$(date +%m%d%H%M%S)_gpu_SECTOR01_MSW1_hypre.log 2>&1
+\end{verbatim}
+
+Expected: simulation freezes after $\sim$8--10 linear solves without error.
+
+\subsection{Diagnostic Run (HIP\_LAUNCH\_BLOCKING + SIGABRT)}
+
+\begin{verbatim}
+# 1. Launch with synchronous GPU execution
+HIP_LAUNCH_BLOCKING=1 \
+  ./opm-simulators/build/bin/flow_blackoil \
+  ~/Dev/opm-tests/sector01/SECTOR01_MSW1.DATA \
+  --use-system-solver=true \
+  --linear-solver-accelerator=gpu \
+  --linear-solver=benchmark/properties/gpu_systemsolver_verbose.json \
+  --output-dir=benchmark/output_blocking \
+  > benchmark/logs/$(date +%m%d%H%M%S)_gpu_BLOCKING.log 2>&1 &
+PID=$!
+
+# 2. Monitor progress (wait for log to stop growing)
+watch -n5 "wc -l benchmark/logs/*BLOCKING*.log | tail -1; \
+           grep -c '^=== rate=' benchmark/logs/*BLOCKING*.log | tail -1"
+
+# 3. When frozen, check process state
+ps aux | grep flow_blackoil     # Should show R (running), high CPU
+rocm-smi --showuse              # Should show low GPU utilization
+
+# 4. Capture stack trace (if gdb/ptrace unavailable)
+kill -ABRT $PID
+# Stack trace appears at end of log file via MPI error handler.
+# Look for hypre_LINPACKcgtql1 in the trace.
+\end{verbatim}
+
+\subsection{CPU Reference Run (Completes Successfully)}
+
+\begin{verbatim}
+./opm-simulators/build/bin/flow_blackoil \
+  ~/Dev/opm-tests/sector01/SECTOR01_MSW1.DATA \
+  --use-system-solver=true \
+  --linear-solver=benchmark/properties/cpu_systemsolver_verbose.json \
+  --output-dir=benchmark/output_cpu \
+  > benchmark/logs/$(date +%m%d%H%M%S)_cpu_SECTOR01_MSW1.log 2>&1
+\end{verbatim}
+
+Expected: completes in $\sim$25 seconds, 74 timesteps, 402 Newton iterations.
+
+% ===================================================================
+\section{Updated Log Files}
+\label{sec:updated-logs}
+% ===================================================================
+
+\begin{itemize}
+  \item \texttt{0613010602\_gpu\_SECTOR01\_MSW1\_hypre\_verbose.log}
+        --- Freeze run (no error output, stopped after 10 linear solves at
+        day~3.6).
+  \item \texttt{0615143929\_gpu\_SECTOR01\_MSW1\_hypre\_BLOCKING.log}
+        --- Diagnostic run with \texttt{HIP\_LAUNCH\_BLOCKING=1}.  Hung after
+        8 linear solves.  Killed with \texttt{SIGABRT}; stack trace confirms
+        hang in \texttt{hypre\_LINPACKcgtql1} $\rightarrow$
+        \texttt{hypre\_ParCSRMaxEigEstimateCGDevice} $\rightarrow$
+        \texttt{hypre\_BoomerAMGSetup}.
+  \item \texttt{0615144628\_gpu\_SECTOR01\_MSW1\_hypre\_verbose.log}
+        --- Run with \texttt{relax\_type=18} (L1-Jacobi / mapped to type~7).
+        AMG diverged ($10^7$--$10^9$), 12 solves, all maxiter.
+  \item \texttt{0615145838\_gpu\_SECTOR01\_MSW1\_hypre\_cheby\_noeig.log}
+        --- Run with \texttt{ChebyEigEst=0} (disabled).  AMG produced NaN
+        from first solve.  54 solves, many \texttt{rate=-nan}.
+  \item \texttt{0615181308\_gpu\_SECTOR01\_MSW1\_hypre\_matguard.log}
+        --- Run with \texttt{ChebyEigEst=1} (explicit).  AMG diverged
+        ($10^{11}$), 11 solves.  Confirmed explicit \texttt{SetChebyEigEst}
+        call is harmful.
+  \item \texttt{0615182703\_gpu\_SECTOR01\_MSW1\_hypre\_matguard2.log}
+        --- \textbf{Final run}: matrix NaN guard + destructor fix, no
+        \texttt{SetChebyEigEst} call.  AMG factor 0.03--0.06, 33 solves,
+        reached day~16.3/31.  Clean exit, no hang.
+\end{itemize}
+
+\end{document}

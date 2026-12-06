@@ -1,0 +1,826 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+\usepackage{bm}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{booktabs}
+
+\newcommand{\pd}[2]{\frac{\partial #1}{\partial #2}}
+\newcommand{\dd}[2]{\frac{d #1}{d #2}}
+\newcommand{\vect}[1]{\boldsymbol{#1}}
+\newcommand{\mat}[1]{\mathbf{#1}}
+\newcommand{\norm}[1]{\left\| #1 \right\|}
+\newcommand{\inner}[2]{\langle #1, #2 \rangle}
+\newcommand{\inv}{^{-1}}
+\newcommand{\trans}{^{\mathsf{T}}}
+\newcommand{\Res}{\mathcal{R}}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[section]
+\newtheorem{remark}{Remark}[section]
+
+\title{Thermal and Compositional Models in OPM Flow:\\
+Mathematical Formulations and Linear System Structure}
+\author{Generated for OPM-SysSolver Project}
+\date{April 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+%=============================================================================
+\section{Introduction}
+%=============================================================================
+
+OPM Flow extends the standard three-phase black-oil model with optional
+physics modules that augment the governing equations and primary variables.
+This document describes two such extensions:
+
+\begin{enumerate}[nosep]
+  \item The \textbf{thermal (energy) model}, which adds an energy
+        conservation equation with temperature as an additional primary
+        variable.
+  \item The \textbf{compositional model}, which replaces the black-oil
+        PVT correlations with a general equation-of-state (EOS) framework
+        supporting an arbitrary number of hydrocarbon components.
+\end{enumerate}
+
+Both extensions have a direct impact on the structure and size of the
+Jacobian matrix and therefore on the linear solver. We emphasize the
+linear system structure throughout.
+
+%=============================================================================
+\section{Thermal (Energy) Model}
+\label{sec:thermal}
+%=============================================================================
+
+\subsection{Overview}
+
+The thermal model is activated in OPM Flow via the \texttt{THERMAL} keyword
+in the Eclipse input deck. It is implemented as an optional module
+(\texttt{BlackOilEnergyModule}) that can be combined with any phase
+configuration: three-phase black-oil, gas--oil, gas--water, or single-phase.
+
+The corresponding flow executables include \texttt{flow\_energy},
+\texttt{flow\_brine\_energy}, \texttt{flow\_gasoil\_energy},
+\texttt{flow\_gaswater\_energy}, and \texttt{flow\_onephase\_energy}.
+
+\subsection{Energy Conservation Equation}
+
+In addition to the $n_{\mathrm{eq}}$ mass conservation equations (typically 3
+for three-phase black-oil), the thermal model adds one energy conservation
+equation per cell:
+\begin{equation}
+  \label{eq:energy_conservation}
+  \boxed{
+  \pd{}{t}\!\left(E_{\mathrm{fluid}} + E_{\mathrm{rock}}\right)
+  + \nabla \cdot \left(\vect{F}_{\mathrm{conv}} + \vect{F}_{\mathrm{cond}}\right)
+  = Q_E,
+  }
+\end{equation}
+where $E_{\mathrm{fluid}}$ and $E_{\mathrm{rock}}$ are the fluid and rock
+internal energy storage terms, $\vect{F}_{\mathrm{conv}}$ is the convective
+energy flux, $\vect{F}_{\mathrm{cond}}$ is the conductive (diffusive) energy
+flux, and $Q_E$ is the energy source/sink from wells.
+
+\subsubsection{Energy Storage}
+
+The fluid internal energy stored per unit bulk volume is:
+\begin{equation}
+  \label{eq:energy_storage_fluid}
+  E_{\mathrm{fluid}} = \phi \sum_{\alpha \in \{w,o,g\}}
+  S_\alpha\,\rho_\alpha\,u_\alpha,
+\end{equation}
+where $u_\alpha(p, T)$ is the specific internal energy of phase $\alpha$
+at reservoir conditions, $\rho_\alpha$ is the phase density, and $S_\alpha$
+is the phase saturation.
+
+The rock internal energy is:
+\begin{equation}
+  \label{eq:energy_storage_rock}
+  E_{\mathrm{rock}} = (1 - \phi)\,\rho_r\,c_{p,r}\,(T - T_{\mathrm{ref}}),
+\end{equation}
+where $\rho_r$ is the rock grain density, $c_{p,r}$ is the rock specific
+heat capacity, and $T_{\mathrm{ref}}$ is a reference temperature. In OPM
+this is computed via the \texttt{SolidEnergyLaw} interface using the
+\texttt{SPECROCK}/\texttt{HEATCR} keyword data. The rock heat capacity
+may be temperature-dependent:
+\begin{equation}
+  u_{\mathrm{rock}} = \Delta T\left(C_0 + \frac{C_1\,\Delta T}{2}\right),
+  \qquad \Delta T = T - T_{\mathrm{ref}},
+\end{equation}
+where $C_0$ is the reference heat capacity and $C_1$ its temperature
+derivative.
+
+When pore-volume multipliers (\texttt{MULTPV}) are active, the rock fraction
+is adjusted as $(1-\phi) \cdot \mathrm{pvmult}$ to avoid negative rock
+volumes when $\mathrm{pvmult} \cdot \phi > 1$.
+
+\subsubsection{Convective Energy Flux}
+
+The convective energy flux carries enthalpy with the flowing phases:
+\begin{equation}
+  \label{eq:energy_flux_conv}
+  \vect{F}_{\mathrm{conv}} = \sum_{\alpha}
+  \rho_\alpha\,h_\alpha\,\vect{u}_\alpha,
+\end{equation}
+where $h_\alpha(p, T)$ is the specific enthalpy of phase $\alpha$ and
+$\vect{u}_\alpha$ is the Darcy velocity. In the TPFA discretization, the
+discrete convective flux across face $(i,j)$ is:
+\begin{equation}
+  F_{\mathrm{conv},ij} = \sum_{\alpha}
+  \rho_{\alpha,\mathrm{up}}\,h_{\alpha,\mathrm{up}}\,q_{\alpha,ij},
+\end{equation}
+with upstream weighting of density and enthalpy.
+
+\subsubsection{Conductive Energy Flux}
+
+Heat conduction follows Fourier's law:
+\begin{equation}
+  \label{eq:fourier}
+  \vect{F}_{\mathrm{cond}} = -\lambda_{\mathrm{eff}}\,\nabla T,
+\end{equation}
+where $\lambda_{\mathrm{eff}}$ is the effective thermal conductivity of the
+saturated porous medium. In the TPFA discretization:
+\begin{equation}
+  F_{\mathrm{cond},ij} = -\lambda_{\mathrm{eff}}\,
+  \frac{\partial T}{\partial n}\bigg|_{ij}
+  \approx -\lambda_{\mathrm{eff}}\,T_{ij}^{\mathrm{grad}},
+\end{equation}
+where $T_{ij}^{\mathrm{grad}}$ is the temperature gradient normal to the
+face, computed from the cell-center temperatures.
+
+The effective thermal conductivity is provided by the
+\texttt{ThermalConductionLaw} interface. OPM supports two models:
+
+\begin{itemize}[nosep]
+  \item \textbf{Somerton law} (\texttt{THCONR}/\texttt{THCONSF} keywords):
+        a saturation-dependent model where
+        \begin{equation}
+          \lambda_{\mathrm{eff}} = \lambda_{\mathrm{dry}}
+          + \sum_\alpha \sqrt{S_\alpha}\,
+          (\lambda_{\mathrm{sat},\alpha} - \lambda_{\mathrm{dry}}),
+        \end{equation}
+        with $\lambda_{\mathrm{dry}}$ and $\lambda_{\mathrm{sat},\alpha}$
+        the dry and fully-saturated conductivities. This introduces
+        additional nonlinearity through the saturation dependence.
+  \item \textbf{Component-averaged law} (\texttt{THCROCK}/\texttt{THCOIL}/\texttt{THCGAS}/\texttt{THCWATER} keywords):
+        a simple volume-averaged model
+        \begin{equation}
+          \lambda_{\mathrm{eff}} = \phi\,
+          \frac{\lambda_{\mathrm{oil}} + \lambda_{\mathrm{gas}}
+          + \lambda_{\mathrm{water}}}{3}
+          + (1 - \phi)\,\lambda_{\mathrm{rock}}.
+        \end{equation}
+\end{itemize}
+
+In the TPFA discretization, the face thermal transmissibility uses the
+\textbf{harmonic mean} of the half-cell conductivities, analogous to
+the permeability transmissibility computation.
+
+\subsection{Primary Variables}
+
+The thermal model adds \textbf{temperature} $T$ as an additional primary
+variable. For the three-phase black-oil energy model, each cell has
+$n_{\mathrm{eq}} = 4$ primary variables:
+\begin{equation}
+  \vect{x}_i = \bigl(x_{i,\mathrm{water}},\; x_{i,\mathrm{pressure}},\;
+  x_{i,\mathrm{composition}},\; T_i\bigr)\trans,
+\end{equation}
+where the first three undergo the same variable-switching logic as in the
+isothermal black-oil model (see the companion document). The temperature
+index is placed after all other optional module indices:
+\begin{equation}
+  \mathrm{temperatureIdx} = 3 + n_{\mathrm{solvent}} + n_{\mathrm{extbo}}
+  + n_{\mathrm{polymer}} + n_{\mathrm{foam}} + n_{\mathrm{brine}}.
+\end{equation}
+
+\subsection{Impact on the Linear System}
+\label{sec:thermal_linear}
+
+\subsubsection{Jacobian Block Size}
+
+The energy equation increases the block size of the Jacobian from
+$n_{\mathrm{eq}} \times n_{\mathrm{eq}}$ to
+$(n_{\mathrm{eq}}+1) \times (n_{\mathrm{eq}}+1)$. For three-phase
+black-oil with energy: blocks grow from $3 \times 3$ to $4 \times 4$.
+
+The full Jacobian is:
+\begin{equation}
+  \mat{J} \in \mathbb{R}^{4N \times 4N}, \qquad
+  J_{ij} \in \mathbb{R}^{4 \times 4}.
+\end{equation}
+
+\subsubsection{Block Structure}
+
+Each diagonal block $J_{ii}$ has the structure:
+\begin{equation}
+  J_{ii} =
+  \begin{pmatrix}
+    \pd{\Res_W}{\vect{x}_{\mathrm{mass}}} & \pd{\Res_W}{T} \\[6pt]
+    \pd{\Res_O}{\vect{x}_{\mathrm{mass}}} & \pd{\Res_O}{T} \\[6pt]
+    \pd{\Res_G}{\vect{x}_{\mathrm{mass}}} & \pd{\Res_G}{T} \\[6pt]
+    \pd{\Res_E}{\vect{x}_{\mathrm{mass}}} & \pd{\Res_E}{T}
+  \end{pmatrix}_{i},
+\end{equation}
+where $\vect{x}_{\mathrm{mass}} = (x_{\mathrm{water}},
+x_{\mathrm{pressure}}, x_{\mathrm{composition}})$ and $\Res_E$ is the
+energy equation residual.
+
+The mass conservation equations depend on temperature through
+temperature-dependent PVT properties ($B_\alpha(p,T)$, $\mu_\alpha(p,T)$,
+$\rho_\alpha(p,T)$), producing non-zero $\partial\Res_c/\partial T$ entries.
+The energy equation depends on all mass variables through saturations,
+densities, and enthalpies. The system is therefore \textbf{fully coupled}.
+
+\subsubsection{CPR Considerations}
+
+The CPR preconditioner extracts a scalar pressure equation using
+quasi-IMPES weights $\vect{w}_i = A_{ii}^{-\mathsf{T}}\vect{e}_p$.
+With $4 \times 4$ blocks, the weight vector has four components, and
+the pressure extraction naturally accounts for the energy coupling:
+\begin{equation}
+  (A_p)_{ij} = \vect{w}_i\trans A_{ij}\,\vect{e}_p, \qquad
+  \vect{w}_i \in \mathbb{R}^4.
+\end{equation}
+
+The ILU(0) and DILU smoothers operate on $4 \times 4$ blocks, requiring
+$4 \times 4$ dense inversions for diagonal pivots. The computational cost
+per block inversion scales as $O(n_{\mathrm{eq}}^3)$, making the smoothing
+stage roughly $(4/3)^3 \approx 2.4\times$ more expensive per block than
+the isothermal case.
+
+\subsubsection{Energy Equation Scaling}
+
+OPM applies an energy scaling factor
+(\texttt{BlackOilEnergyScalingFactor}) to the energy equation residual
+and Jacobian row. This is necessary because the energy equation has
+different physical units (Joules) compared to the mass equations
+(moles or volumes), and without scaling the energy row can dominate or
+be negligible in the residual norm, degrading linear solver convergence.
+
+\subsection{Newton Damping for Temperature}
+
+The Newton update for the temperature primary variable is subject to
+additional controls:
+\begin{enumerate}[nosep]
+  \item \textbf{Maximum change}: the temperature update is clamped to
+        $|\delta T| \leq \Delta T_{\max}$ per Newton iteration.
+  \item \textbf{Bounds clamping}: after each Newton update, the temperature
+        is clamped to $[T_{\min}, T_{\max}]$ to prevent non-physical
+        values.
+\end{enumerate}
+
+Temperature changes are \emph{not} included in the Newton convergence
+error norm. The convergence of the energy equation is monitored separately
+through the energy residual, which is weighted by an approximate scale
+factor $1/(c_p \cdot \Delta T_{\mathrm{ref}}) \approx 1/(4184 \times 30)$
+(based on heating 1\,kg of water by 30\,K).
+
+\subsection{Thermal Model Variants in OPM}
+
+\begin{center}
+\begin{tabular}{llc}
+  \toprule
+  \textbf{Executable} & \textbf{Phase configuration} & $n_{\mathrm{eq}}$ \\
+  \midrule
+  \texttt{flow\_energy}                & Three-phase black-oil + energy & 4 \\
+  \texttt{flow\_brine\_energy}         & Three-phase + brine + energy   & 5 \\
+  \texttt{flow\_gasoil\_energy}        & Gas--oil + energy              & 3 \\
+  \texttt{flow\_gaswater\_energy}      & Gas--water + energy            & 3 \\
+  \texttt{flow\_onephase\_energy}      & Single-phase + energy          & 2 \\
+  \texttt{flow\_gaswater\_saltprec\_energy} & Gas--water + salt precipitation + energy & 4 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+%=============================================================================
+\section{Compositional Model}
+\label{sec:compositional}
+%=============================================================================
+
+\subsection{Overview}
+
+The compositional model in OPM Flow replaces the black-oil PVT
+correlations ($B_\alpha$, $R_s$, $R_v$) with a general thermodynamic
+framework based on an equation of state (EOS). Instead of tracking three
+pseudo-components (water, oil, gas) with dissolution ratios, the
+compositional model tracks $n_c$ individual chemical species
+(e.g., C$_1$, C$_2$, \ldots, C$_{10}$, CO$_2$, N$_2$, H$_2$S) that
+partition between oil and gas phases according to thermodynamic equilibrium.
+
+The compositional model is implemented in OPM as the \texttt{FlashModel}
+(under \texttt{opm/models/ptflash/}), using an \emph{experimental}
+executable (\texttt{flowexp\_comp}). It supports a variable number of
+components and optional water and energy equations.
+
+\subsection{Governing Equations}
+
+\subsubsection{Component Mass Conservation}
+
+For each component $c = 1, \ldots, n_c$, mass conservation reads:
+\begin{equation}
+  \label{eq:comp_conservation}
+  \boxed{
+  \pd{}{t}\!\left(\phi \sum_{\alpha \in \{o,g\}}
+  S_\alpha\,\rho_\alpha\,\omega_{c,\alpha}\right)
+  + \nabla \cdot \left(\sum_{\alpha \in \{o,g\}}
+  \rho_\alpha\,\omega_{c,\alpha}\,\vect{u}_\alpha\right)
+  = Q_c,
+  }
+\end{equation}
+where $\omega_{c,\alpha}$ is the mass fraction of component $c$ in phase
+$\alpha$, and the sum is over the miscible phases (oil and gas). In OPM's
+implementation, the storage term per phase per component is:
+\begin{equation}
+  A_{c,\alpha} = \phi\,S_\alpha\,\rho_\alpha\,\omega_{c,\alpha}.
+\end{equation}
+
+When water is enabled, an additional immiscible water equation is appended:
+\begin{equation}
+  \pd{}{t}\!\left(\phi\,S_w\,\rho_w\right)
+  + \nabla \cdot \left(\rho_w\,\vect{u}_w\right) = Q_w.
+\end{equation}
+
+\subsubsection{Darcy Flux}
+
+The Darcy flux for each phase is the same as in the black-oil model:
+\begin{equation}
+  \vect{u}_\alpha = -\lambda_\alpha\,\mat{K}\,
+  (\nabla p_\alpha - \rho_\alpha\,\vect{g}),
+  \qquad \lambda_\alpha = \frac{k_{r\alpha}}{\mu_\alpha}.
+\end{equation}
+
+\subsubsection{Diffusive Flux (Optional)}
+
+When molecular diffusion is enabled, Fick's law adds a diffusive component
+flux:
+\begin{equation}
+  \vect{J}_{c,\alpha} = -\phi\,S_\alpha\,\rho_\alpha\,D_{c,\alpha}\,
+  \nabla \omega_{c,\alpha},
+\end{equation}
+where $D_{c,\alpha}$ is the effective diffusion coefficient of component
+$c$ in phase $\alpha$.
+
+\subsection{Equation of State: Cubic EOS}
+
+OPM supports two cubic equations of state, selectable via the
+\texttt{EOSTYPE} keyword:
+
+\begin{itemize}[nosep]
+  \item \textbf{Peng--Robinson} (PR, 1976): the default.
+  \item \textbf{Soave--Redlich--Kwong} (SRK, 1972).
+\end{itemize}
+
+OPM also supports \textbf{Redlich--Kwong} (RK) and
+\textbf{Zudkevitch--Joffe--Redlich--Kwong} (ZJ) variants, all implemented
+through a unified \texttt{CubicEOS} class parameterized by EOS-specific
+constants.
+
+\subsubsection{General Cubic EOS Form}
+
+A cubic EOS relates pressure, temperature, and molar volume:
+\begin{equation}
+  \label{eq:cubic_eos}
+  p = \frac{RT}{V_m - b} - \frac{a(T)}{(V_m + m_1 b)(V_m + m_2 b)},
+\end{equation}
+where $a(T)$ is the attraction parameter, $b$ is the co-volume,
+and $m_1$, $m_2$ are EOS-specific constants:
+
+\begin{center}
+\begin{tabular}{lcc}
+  \toprule
+  & \textbf{Peng--Robinson} & \textbf{SRK} \\
+  \midrule
+  $m_1$ & $1 + \sqrt{2}$ & $1$ \\
+  $m_2$ & $1 - \sqrt{2}$ & $0$ \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\subsubsection{Mixture Parameters}
+
+For a mixture of $n_c$ components, the attraction and co-volume parameters
+are computed via mixing rules:
+\begin{align}
+  a_{\mathrm{mix}} &= \sum_{i=1}^{n_c} \sum_{j=1}^{n_c}
+  x_i\,x_j\,a_{ij}, \qquad
+  a_{ij} = (1 - k_{ij})\sqrt{a_i\,a_j}, \\
+  b_{\mathrm{mix}} &= \sum_{i=1}^{n_c} x_i\,b_i,
+\end{align}
+where $x_i$ is the mole fraction of component $i$ in the phase, $a_i$ and
+$b_i$ are the pure-component parameters (functions of critical properties
+and acentric factor), and $k_{ij}$ are binary interaction parameters.
+
+\subsubsection{Fugacity Coefficients}
+
+The EOS provides fugacity coefficients $\hat{\phi}_{c,\alpha}(p, T,
+\vect{x}_\alpha)$ for each component $c$ in each phase $\alpha$. The
+fugacity of component $c$ in phase $\alpha$ is:
+\begin{equation}
+  f_{c,\alpha} = x_{c,\alpha}\,\hat{\phi}_{c,\alpha}\,p.
+\end{equation}
+
+The fugacity coefficient from the cubic EOS is:
+\begin{equation}
+  \ln\hat{\phi}_c = \frac{B_c}{B}(Z - 1) - \ln(Z - B)
+  + \frac{A}{B(m_1 - m_2)}\left(\frac{B_c}{B}
+  - \frac{2\sum_j x_j a_{cj}}{a_{\mathrm{mix}}}\right)
+  \ln\!\left(\frac{Z + m_1 B}{Z + m_2 B}\right),
+\end{equation}
+where $Z = pV_m/(RT)$ is the compressibility factor, $A = a_{\mathrm{mix}}\,p/(R^2 T^2)$,
+$B = b_{\mathrm{mix}}\,p/(RT)$, and $B_c = b_c\,p/(RT)$.
+
+\subsection{Phase Equilibrium: PT Flash}
+
+Given the overall composition $\vect{z} = (z_1, \ldots, z_{n_c})$,
+pressure $p$, and temperature $T$, the \textbf{PT flash} determines:
+\begin{itemize}[nosep]
+  \item Whether the system is single-phase or two-phase.
+  \item The equilibrium phase compositions $\vect{x}$ (oil/liquid) and
+        $\vect{y}$ (gas/vapor).
+  \item The phase fraction $L$ (liquid mole fraction).
+\end{itemize}
+
+\subsubsection{Equilibrium Conditions}
+
+At thermodynamic equilibrium, the fugacity of each component must be equal
+across all phases:
+\begin{equation}
+  \label{eq:fugacity_equality}
+  f_{c,o}(p, T, \vect{x}) = f_{c,g}(p, T, \vect{y}),
+  \qquad c = 1, \ldots, n_c.
+\end{equation}
+
+This is equivalently expressed through K-values:
+\begin{equation}
+  K_c = \frac{y_c}{x_c} = \frac{\hat{\phi}_{c,o}}{\hat{\phi}_{c,g}},
+\end{equation}
+where $K_c$ is the equilibrium ratio (K-value) of component $c$.
+
+\subsubsection{Rachford--Rice Equation}
+
+Given the K-values, the liquid fraction $L$ is determined by the
+Rachford--Rice equation:
+\begin{equation}
+  \label{eq:rachford_rice}
+  \sum_{c=1}^{n_c} \frac{z_c\,(K_c - 1)}{1 + L\,(K_c - 1)} = 0.
+\end{equation}
+
+The phase compositions follow from:
+\begin{equation}
+  x_c = \frac{z_c}{1 + L\,(K_c - 1)}, \qquad
+  y_c = K_c\,x_c.
+\end{equation}
+
+\subsubsection{Flash Solution Strategy}
+
+OPM's \texttt{PTFlash} solver uses a two-level approach:
+\begin{enumerate}[nosep]
+  \item \textbf{Successive substitution} (SSI): iteratively update K-values
+        using the fugacity coefficients and solve the Rachford--Rice equation.
+        Fast when near the solution but can be slow near critical points.
+  \item \textbf{Newton's method}: when SSI stalls or for higher accuracy,
+        switch to a full Newton solve of the combined equilibrium and
+        material balance system.
+\end{enumerate}
+
+The flash calculation is performed in \textbf{scalar arithmetic} (no AD)
+for efficiency. After the flash converges, the \textbf{derivatives} of
+phase compositions, saturations, and densities with respect to the primary
+variables $(p, z_1, \ldots, z_{n_c-1})$ are computed analytically via
+implicit differentiation of the equilibrium equations and substituted
+back into the AD framework.
+
+\subsection{Primary Variables}
+
+The compositional model uses the following primary variables per cell:
+\begin{equation}
+  \vect{x}_i = \bigl(p_i,\; z_{1,i},\; z_{2,i},\; \ldots,\;
+  z_{n_c-1,i}\bigr)\trans \in \mathbb{R}^{n_c},
+\end{equation}
+where $p$ is the pressure and $z_c$ are the overall mole fractions
+(only $n_c - 1$ are independent since $\sum_c z_c = 1$).
+
+When water is enabled, the water saturation $S_w$ is appended:
+\begin{equation}
+  \vect{x}_i = \bigl(p_i,\; z_{1,i},\; \ldots,\; z_{n_c-1,i},\;
+  S_{w,i}\bigr)\trans \in \mathbb{R}^{n_c + 1}.
+\end{equation}
+
+When energy is also enabled, temperature $T$ is added, giving
+$n_c + 2$ primary variables.
+
+\begin{remark}
+Unlike the black-oil model, there is \textbf{no variable switching} in the
+compositional formulation. The overall compositions $z_c$ remain valid
+primary variables regardless of the phase state (single-phase or two-phase),
+because the flash calculation handles the phase split internally.
+\end{remark}
+
+\subsection{Impact on the Linear System}
+\label{sec:comp_linear}
+
+\subsubsection{Jacobian Block Size}
+
+The number of equations per cell equals the number of primary variables:
+\begin{equation}
+  n_{\mathrm{eq}} = n_c + n_w + n_E,
+\end{equation}
+where $n_w = 1$ if water is enabled (0 otherwise) and $n_E = 1$ if energy
+is enabled (0 otherwise).
+
+For a typical compositional model with 7 hydrocarbon components and water:
+\begin{equation}
+  n_{\mathrm{eq}} = 7 + 1 = 8 \qquad \Longrightarrow \qquad
+  J_{ij} \in \mathbb{R}^{8 \times 8}.
+\end{equation}
+
+This is a significant increase from the black-oil $3 \times 3$ blocks.
+For $n_c = 12$ components with water and energy:
+\begin{equation}
+  n_{\mathrm{eq}} = 12 + 1 + 1 = 14 \qquad \Longrightarrow \qquad
+  J_{ij} \in \mathbb{R}^{14 \times 14}.
+\end{equation}
+
+\subsubsection{Jacobian Structure}
+
+The Jacobian has the same sparsity pattern as the black-oil model (determined
+by the grid connectivity), but with larger dense blocks. Each block contains:
+\begin{equation}
+  J_{ij} = \pd{\vect{\Res}_i}{\vect{x}_j} \in
+  \mathbb{R}^{n_{\mathrm{eq}} \times n_{\mathrm{eq}}}.
+\end{equation}
+
+The diagonal block for cell $i$ has the structure (for a 2-component +
+water example, $n_{\mathrm{eq}} = 3$):
+\begin{equation}
+  J_{ii} =
+  \begin{pmatrix}
+    \pd{\Res_1}{p} & \pd{\Res_1}{z_1} & \pd{\Res_1}{S_w} \\[4pt]
+    \pd{\Res_2}{p} & \pd{\Res_2}{z_1} & \pd{\Res_2}{S_w} \\[4pt]
+    \pd{\Res_w}{p} & \pd{\Res_w}{z_1} & \pd{\Res_w}{S_w}
+  \end{pmatrix}_{i},
+\end{equation}
+where $\Res_c$ is the residual of the $c$-th component equation and
+$\Res_w$ is the water equation residual.
+
+The derivatives $\partial\Res_c/\partial z_k$ involve the chain rule
+through the flash calculation: changing overall composition $z_k$ changes
+the phase split $(L, \vect{x}, \vect{y})$, which changes saturations,
+densities, and mass fractions. These derivatives are computed analytically
+by implicit differentiation of the flash equilibrium conditions.
+
+\subsubsection{Computational Cost Scaling}
+
+The cost of operating on the Jacobian scales significantly with block size:
+
+\begin{center}
+\begin{tabular}{lccc}
+  \toprule
+  \textbf{Operation} & \textbf{Scaling} & \textbf{Black-oil ($n=3$)}
+    & \textbf{Compositional ($n=8$)} \\
+  \midrule
+  Block inversion (LU)          & $O(n^3)$ & 27   & 512 \\
+  Block mat-vec                  & $O(n^2)$ & 9    & 64 \\
+  Block storage (bytes, double)  & $8n^2$   & 72   & 512 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+For compositional models, the cost of ILU(0)/DILU block inversions is
+roughly $(8/3)^3 \approx 19\times$ that of black-oil per block.
+
+\subsubsection{CPR Pressure Extraction}
+
+The CPR preconditioner generalizes directly to compositional systems. The
+quasi-IMPES weight vector $\vect{w}_i \in \mathbb{R}^{n_{\mathrm{eq}}}$
+is computed from:
+\begin{equation}
+  A_{ii}\trans\,\vect{w}_i = \vect{e}_p, \qquad
+  \vect{w}_i = A_{ii}^{-\mathsf{T}}\,\vect{e}_p,
+\end{equation}
+where $\vect{e}_p$ is the unit vector corresponding to the pressure index
+(index 0 in the compositional model). The resulting scalar pressure system
+$\mat{A}_p$ has the same sparsity as the block system with $1 \times 1$
+entries, and can be solved with AMG.
+
+The challenge is that the quasi-IMPES weights now involve an
+$n_{\mathrm{eq}} \times n_{\mathrm{eq}}$ transpose solve, which is more
+expensive for large $n_{\mathrm{eq}}$.
+
+\subsubsection{Memory Requirements}
+
+For a model with $N$ cells and average stencil size $s$ (number of
+non-zero blocks per row), the Jacobian storage is:
+\begin{equation}
+  \mathrm{Memory} = N \cdot s \cdot n_{\mathrm{eq}}^2 \cdot 8
+  \;\text{bytes}.
+\end{equation}
+
+\begin{center}
+\begin{tabular}{lcccc}
+  \toprule
+  \textbf{Model} & $n_{\mathrm{eq}}$ & $s$ & $N = 10^6$
+    & \textbf{Jacobian size} \\
+  \midrule
+  Black-oil             & 3  & 7 & $10^6$ & 0.5\,GB \\
+  Black-oil + energy    & 4  & 7 & $10^6$ & 0.9\,GB \\
+  Compositional (7 comp + water) & 8  & 7 & $10^6$ & 3.6\,GB \\
+  Compositional (12 comp + water + energy) & 14 & 7 & $10^6$ & 11.0\,GB \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+%=============================================================================
+\section{Comparison of Model Formulations}
+\label{sec:comparison}
+%=============================================================================
+
+\begin{center}
+\begin{tabular}{p{3.8cm}cc}
+  \toprule
+  & \textbf{Black-Oil (+ Energy)} & \textbf{Compositional} \\
+  \midrule
+  PVT description  & Correlation tables ($B_\alpha$, $R_s$, $R_v$)
+    & Cubic EOS (PR or SRK) \\
+  Components       & 3 pseudo-components
+    & $n_c$ real species \\
+  Phase equilibrium & Saturation pressure tables
+    & PT flash (fugacity equality) \\
+  Variable switching & Yes (phase appearance/disappearance)
+    & No (overall compositions) \\
+  Primary variables & $p$, $S_w$, $R_s$/$S_g$ (+ $T$)
+    & $p$, $z_1, \ldots, z_{n_c-1}$ (+ $S_w$, $T$) \\
+  Block size        & 3 (or 4 with energy)
+    & $n_c$ (+ 1 water + 1 energy) \\
+  AD derivatives    & Direct
+    & Via implicit differentiation of flash \\
+  Cost per Newton it. & Baseline
+    & $\sim (n_{\mathrm{eq}}/3)^3 \times$ baseline \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+%=============================================================================
+\section{Linear Solver Implications}
+\label{sec:solver_implications}
+%=============================================================================
+
+\subsection{Block Size and Solver Configuration}
+
+The same Krylov solver framework (BiCGSTAB, GMRES, FGMRES) and
+preconditioner hierarchy (CPR with AMG + ILU/DILU smoothing) apply to all
+model variants. The key differences are quantitative:
+
+\begin{enumerate}[nosep]
+  \item \textbf{Block size}: the dense block operations (inversion,
+        matrix-vector product) dominate for large $n_{\mathrm{eq}}$. The
+        crossover where block operations become more expensive than sparse
+        structure traversal occurs around $n_{\mathrm{eq}} \approx 6$--$8$.
+
+  \item \textbf{ILU(0) cost}: for $n_{\mathrm{eq}} = 8$, each diagonal
+        block inversion requires an $8 \times 8$ LU factorization. DILU
+        may become preferable as it avoids the full triangular solve and
+        is more parallelizable.
+
+  \item \textbf{AMG coarsening}: the coarse pressure system remains scalar
+        ($1 \times 1$) regardless of block size, so AMG cost is unaffected
+        by the number of components. This makes the CPR two-level structure
+        especially valuable for compositional models.
+
+  \item \textbf{Krylov vector storage}: each Krylov vector has dimension
+        $n_{\mathrm{eq}} \cdot N$. For GMRES with restart $k=15$ and
+        $n_{\mathrm{eq}} = 8$, $N = 10^6$, the Krylov basis requires
+        $15 \times 8 \times 10^6 \times 8 \approx 960$\,MB. BiCGSTAB's
+        $O(n)$ storage becomes more attractive.
+\end{enumerate}
+
+\subsection{Well System with Extended Models}
+
+For the thermal model, the well block $\mat{D}$ grows to
+$n_w \times n_w = 5 \times 5$ (for three-phase + energy, where
+$n_w = n_{\mathrm{eq}} + 1$). The SYSTEM\_CPR well solver must handle
+these larger blocks.
+
+For the compositional model, well equations have $n_w = n_{\mathrm{eq}} + 1$
+unknowns per well, potentially reaching $n_w = 9$ or more. The well system
+$\mat{D}$ remains block-diagonal (one block per well), so direct solvers
+(UMFPACK) or iterative well solvers (DILU, ILU0) scale reasonably, but the
+per-block cost increases.
+
+\subsection{SYSTEM\_CPR with Extended Block Sizes}
+
+The three-stage SYSTEM\_CPR preconditioner (Section~8 of the companion
+document) operates on the full coupled system
+$\mat{M} = \bigl(\begin{smallmatrix}\mat{A} & \mat{C}\trans \\
+\mat{B} & \mat{D}\end{smallmatrix}\bigr)$ where:
+\begin{itemize}[nosep]
+  \item $\mat{A}$ has $n_{\mathrm{eq}} \times n_{\mathrm{eq}}$ reservoir
+        blocks.
+  \item $\mat{D}$ has $(n_{\mathrm{eq}}+1) \times (n_{\mathrm{eq}}+1)$
+        well blocks.
+  \item $\mat{B}$ has $(n_{\mathrm{eq}}+1) \times n_{\mathrm{eq}}$
+        coupling blocks.
+  \item $\mat{C}\trans$ has $n_{\mathrm{eq}} \times (n_{\mathrm{eq}}+1)$
+        coupling blocks.
+\end{itemize}
+
+The algorithm itself is unchanged, but all block operations scale with the
+larger block size.
+
+%=============================================================================
+\section{Implementation Status in OPM}
+\label{sec:status}
+%=============================================================================
+
+\subsection{Thermal Model}
+
+The thermal (energy) model is \textbf{production-ready} in OPM Flow:
+\begin{itemize}[nosep]
+  \item Fully integrated into the black-oil framework as an optional module.
+  \item Supports all phase configurations (three-phase, two-phase,
+        single-phase).
+  \item Combinable with brine, salt precipitation, and other extensions.
+  \item Uses the same TPFA linearizer and solver infrastructure as
+        isothermal models.
+  \item Thermal properties from Eclipse keywords: \texttt{SPECROCK}
+        (rock heat capacity), \texttt{THCONR}/\texttt{THCONSF}
+        (thermal conductivity).
+\end{itemize}
+
+\subsection{Compositional Model}
+
+The compositional model is \textbf{experimental} in OPM Flow:
+\begin{itemize}[nosep]
+  \item Located under \texttt{flowexperimental/comp/} with separate
+        executables for each component count:
+        \texttt{flowexp\_comp2} through \texttt{flowexp\_comp7},
+        each with a two-phase (oil--gas only) variant
+        (\texttt{flowexp\_comp\emph{N}\_2p}).
+  \item Uses the \texttt{FlashModel} (PT flash) from
+        \texttt{opm/models/ptflash/}.
+  \item Supports Peng--Robinson, SRK, RK, and Zudkevitch--Joffe equations
+        of state via the unified \texttt{CubicEOS} class.
+  \item Variable number of components via template parameter
+        \texttt{NumComp}.
+  \item Optional water phase (immiscible) and energy equation.
+  \item Simplified well model (\texttt{CompWellModel}) compared to the
+        full black-oil well model.
+  \item The flash is solved in scalar arithmetic for performance; AD
+        derivatives are computed analytically post-flash.
+  \item Molecular diffusion is supported via the \texttt{DiffusionModule}.
+\end{itemize}
+
+\begin{remark}
+The compositional model does not currently use the full black-oil well
+model or the SYSTEM\_CPR preconditioner. Integration of these features is
+an active area of development. The standard CPR preconditioner with
+ILU(0)/DILU smoothing and AMG for the pressure system is the recommended
+solver configuration for compositional runs.
+\end{remark}
+
+%=============================================================================
+\begin{thebibliography}{9}
+
+\bibitem{pengrobinson1976}
+D.-Y.~Peng and D.B.~Robinson,
+``A new two-constant equation of state,''
+\textit{Ind. Eng. Chem. Fundam.}, vol.~15, no.~1, pp.~59--64, 1976.
+
+\bibitem{soave1972}
+G.~Soave,
+``Equilibrium constants from a modified Redlich-Kwong equation of state,''
+\textit{Chem. Eng. Sci.}, vol.~27, no.~6, pp.~1197--1203, 1972.
+
+\bibitem{rachfordrice1952}
+H.H.~Rachford and J.D.~Rice,
+``Procedure for use of electronic digital computers in calculating
+flash vaporization hydrocarbon equilibrium,''
+\textit{J. Pet. Technol.}, vol.~4, no.~10, pp.~19--23, 1952.
+
+\bibitem{michelsen1982a}
+M.L.~Michelsen,
+``The isothermal flash problem. Part~I: Stability,''
+\textit{Fluid Phase Equilib.}, vol.~9, no.~1, pp.~1--19, 1982.
+
+\bibitem{michelsen1982b}
+M.L.~Michelsen,
+``The isothermal flash problem. Part~II: Phase-split calculation,''
+\textit{Fluid Phase Equilib.}, vol.~9, no.~1, pp.~21--40, 1982.
+
+\bibitem{cao2005}
+H.~Cao, H.A.~Tchelepi, J.R.~Wallis, and H.E.~Yardumian,
+``Parallel scalable unstructured CPR-type linear solver for reservoir
+simulation,''
+\textit{SPE Annual Technical Conference and Exhibition}, SPE-96809, 2005.
+
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,890 @@
+% well_contributions_paths.tex
+% Description of the two code paths for well treatment in the default OPM
+% flow solver (--use-system-solver=false) with CPR preconditioner.
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, calc}
+
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+}
+\lstset{style=cpp}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+}
+
+% -------------------------------------------------------------------
+\title{Well Contributions in the Default OPM Flow Solver:\\
+       \texttt{--matrix-add-well-contributions} \texttt{true} vs \texttt{false}}
+\author{OPM System Solver --- \texttt{opm-syssolver}}
+\date{April 2026}
+% -------------------------------------------------------------------
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document describes the two code paths for handling well--reservoir
+coupling in the default OPM flow linear solver
+(\texttt{--use-system-solver=false}).  The behaviour is controlled by the
+\texttt{--matrix-add-well-contributions} flag.  When \texttt{true}, well
+contributions are Schur-complemented into the reservoir Jacobian at assembly
+time; when \texttt{false}, they are applied as a separate linear operator
+during the Krylov iteration.  Both paths solve only for the reservoir
+unknowns; well unknowns are recovered after the linear solve.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Background: the Schur Complement Elimination}
+\label{sec:background}
+% ===================================================================
+
+The fully coupled reservoir--well system is
+\[
+  \begin{pmatrix} A & C \\ B & D \end{pmatrix}
+  \begin{pmatrix} x_r \\ x_w \end{pmatrix}
+  =
+  \begin{pmatrix} b_r \\ b_w \end{pmatrix},
+\]
+where $A$ is the reservoir Jacobian, $D$ is the block-diagonal well--well
+matrix, and $B$, $C$ are the coupling blocks.
+
+The standard OPM approach eliminates the well unknowns by Schur complement.
+From the second row: $x_w = D^{-1}(b_w - B\,x_r)$.  Substituting into the
+first row gives the \textbf{reduced system}:
+\begin{equation}
+  \underbrace{\bigl(A - C\,D^{-1}\,B\bigr)}_{\hat{A}}\;x_r
+  = \underbrace{b_r - C\,D^{-1}\,b_w}_{\hat{b}_r}.
+  \label{eq:schur}
+\end{equation}
+
+The Krylov solver works on this reduced system.  After convergence, the well
+solution is recovered as $x_w = D^{-1}(b_w - B\,x_r)$.
+
+The \texttt{--matrix-add-well-contributions} flag controls \emph{how} the
+Schur complement $\hat{A}$ and modified RHS $\hat{b}_r$ are formed.
+
+% ===================================================================
+\section{Parameter Registration and Propagation}
+\label{sec:param}
+% ===================================================================
+
+\begin{enumerate}
+  \item \textbf{Declaration.}
+        \path{FlowLinearSolverParameters.hpp} (line~92) declares
+        \texttt{Parameters::MatrixAddWellContributions} with default
+        \texttt{false}.
+
+  \item \textbf{Registration.}
+        \path{BlackoilModelParameters.cpp} (line~245) registers the CLI flag
+        \texttt{--matrix-add-well-contributions}.
+
+  \item \textbf{Reading.}
+        \path{BlackoilModelParameters.cpp} (line~82):
+\begin{lstlisting}
+matrix_add_well_contributions_ =
+    Parameters::Get<Parameters::MatrixAddWellContributions>();
+\end{lstlisting}
+        If \texttt{--use-system-solver=true}, this is forced to \texttt{false}
+        (line~85).
+
+  \item \textbf{Consumption.}  The value is read in two places:
+        \begin{itemize}
+          \item \texttt{BlackoilWellModel::addMatrixContributions()} returns it
+                directly.
+          \item \texttt{ISTLSolver} stores it as \texttt{useWellConn\_}
+                (line~287).
+        \end{itemize}
+\end{enumerate}
+
+% ===================================================================
+\section{Path A: \texttt{--matrix-add-well-contributions=true}}
+\label{sec:true}
+% ===================================================================
+
+\subsection{Assembly: Jacobian modification}
+
+During Newton linearisation, \texttt{WellConnectionAuxiliaryModule::linearize()}
+calls \texttt{linearizeSingleWell()} for each well.  With
+\texttt{addMatrixContributions()=true} (line~166):
+
+\begin{lstlisting}[caption={linearizeSingleWell() — Jacobian path (WellConnectionAuxiliaryModule.hpp:166--168)}]
+if (model_.addMatrixContributions()) {
+    well->addWellContributions(jacobian);
+}
+\end{lstlisting}
+
+\texttt{StandardWell::addWellContributions()} calls \texttt{linSys\_.extract()},
+which computes and adds the Schur complement $-C^T D^{-1} B$ directly into the
+reservoir Jacobian:
+
+\begin{lstlisting}[caption={extract() — Schur complement on Jacobian (StandardWellEquations.cpp:248--273)}]
+// A -= C^T D^-1 B
+for each column colC of C:
+    for each column colB of B:
+        tmpMat = -C^T * (D^-1 * B)
+        jacobian.addToBlock(row_index, col_index, tmpMat)
+\end{lstlisting}
+
+This means the reservoir matrix $A$ stored in memory is actually $\hat{A} =
+A - C\,D^{-1}\,B$ after assembly.
+
+\textbf{Sparsity pattern.}  Because wells connect reservoir cells that are not
+direct neighbours, the matrix must have extra non-zero entries.  These are
+added at setup time by \texttt{WellConnectionAuxiliaryModule::addNeighbors()}
+(line~62--96), which inserts all well-cell pairs into the sparsity pattern.
+
+\subsection{Assembly: RHS modification}
+
+Regardless of the flag, \texttt{linearizeSingleWell()} always modifies the RHS
+(lines~170--181):
+
+\begin{lstlisting}[caption={linearizeSingleWell() — RHS modification (always runs)}]
+well->apply(linearize_res_local_);
+// This computes: r -= C^T * D^{-1} * resWell
+\end{lstlisting}
+
+\texttt{StandardWellEquations::apply(BVector\& r)} computes
+$r \leftarrow r - C^T D^{-1} b_w$, which transforms $b_r$ into $\hat{b}_r$.
+
+\subsection{Linear operator}
+
+In \texttt{ISTLSolver} (line~482), when \texttt{useWellConn\_=true}, no
+\texttt{wellOperator\_} is created.  The \texttt{FlexibleSolverInfo::create()}
+method (line~118/142) sees \texttt{wellOperator\_==nullptr} and creates a
+\textbf{plain matrix operator}:
+
+\begin{itemize}
+  \item \textbf{Sequential:} \texttt{Dune::MatrixAdapter<Matrix, Vector, Vector>}
+  \item \textbf{Parallel:} \texttt{GhostLastMatrixAdapter<Matrix, Vector, Vector, Comm>}
+\end{itemize}
+
+These operators simply compute $y = \hat{A}\,x$ using the already-modified
+matrix.  No additional well correction is needed during the Krylov iteration.
+
+\subsection{Krylov operator application}
+
+Since the well contributions are baked into the matrix, each Krylov
+matrix-vector product is a simple \texttt{A.mv(x, y)}.  The well corrections
+are ``invisible'' to the Krylov solver.
+
+\subsection{Well operator during Krylov iteration}
+
+\texttt{StandardWell::apply(const BVector\& x, BVector\& Ax)} checks the flag
+(line~1459):
+
+\begin{lstlisting}[caption={StandardWell::apply — operator form (StandardWell\_impl.hpp:1459--1463)}]
+if (this->param_.matrix_add_well_contributions_) {
+    // Contributions are already in the matrix itself
+    return;
+}
+\end{lstlisting}
+
+This method is a no-op when \texttt{true}: the well correction is already in
+the matrix.
+
+\subsection{Well solution recovery}
+
+After convergence, \texttt{WellConnectionAuxiliaryModule::postSolve()} calls
+\texttt{recoverWellSolutionAndUpdateWellState(x)}, which for each well
+computes:
+\[
+  x_w = D^{-1}\,(b_w - B\,x_r)
+\]
+via \texttt{StandardWellEquations::recoverSolutionWell()}.
+
+\subsection{Summary of Path A}
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, minimum width=5.5cm, minimum height=0.9cm,
+              text centered, font=\small},
+  arr/.style={-{Stealth[length=3mm]}, thick},
+  note/.style={font=\small\itshape, text width=6cm},
+]
+  \node[box, fill=blue!10]  (asm)  {Assembly: $A \leftarrow A - C^T D^{-1} B$};
+  \node[box, fill=blue!10, below=0.5cm of asm]  (rhs)  {Assembly: $b_r \leftarrow b_r - C^T D^{-1} b_w$};
+  \node[box, fill=orange!10, below=0.5cm of rhs] (op)   {Operator: plain $\hat{A}\,x$ (no well op)};
+  \node[box, fill=green!10, below=0.5cm of op]  (krylov){Krylov: BiCGSTAB / GMRES on $\hat{A}\,x_r = \hat{b}_r$};
+  \node[box, fill=red!10, below=0.5cm of krylov](rec)  {Recovery: $x_w = D^{-1}(b_w - B\,x_r)$};
+
+  \draw[arr] (asm) -- (rhs);
+  \draw[arr] (rhs) -- (op);
+  \draw[arr] (op) -- (krylov);
+  \draw[arr] (krylov) -- (rec);
+
+  \node[note, right=1.5cm of asm] {Extra sparsity from well connections};
+  \node[note, right=1.5cm of op]  {MatrixAdapter or GhostLastMatrixAdapter};
+\end{tikzpicture}
+\end{center}
+
+% ===================================================================
+\section{Path B: \texttt{--matrix-add-well-contributions=false}}
+\label{sec:false}
+% ===================================================================
+
+\subsection{Assembly: Jacobian not modified}
+
+With \texttt{addMatrixContributions()=false}, \texttt{linearizeSingleWell()}
+skips the \texttt{addWellContributions()} call.  The reservoir Jacobian $A$ is
+stored \textbf{unmodified} --- it does not contain the Schur complement.
+
+\textbf{Sparsity pattern.}  \texttt{addNeighbors()} returns early (line~64):
+\begin{lstlisting}
+if (!model_.addMatrixContributions()) {
+    return;
+}
+\end{lstlisting}
+No extra well-connection sparsity is added.  The matrix is smaller (fewer
+non-zeros).
+
+\subsection{Assembly: RHS still modified}
+
+The RHS modification is still performed:
+$b_r \leftarrow b_r - C^T D^{-1} b_w$.  This happens unconditionally in
+\texttt{linearizeSingleWell()} (line~177).
+
+\subsection{Linear operator}
+
+In \texttt{ISTLSolver} (line~482), when \texttt{useWellConn\_=false}, a
+\texttt{WellModelOperator} is created:
+
+\begin{lstlisting}[caption={ISTLSolver::prepare() — creates wellOperator (ISTLSolver.hpp:489)}]
+auto wellOp = std::make_unique<WellModelOperator>(
+    simulator_.problem().wellModel());
+flexibleSolver_[activeSolverNum_].wellOperator_ = std::move(wellOp);
+\end{lstlisting}
+
+\texttt{FlexibleSolverInfo::create()} then wraps the matrix and well operator
+together:
+
+\begin{itemize}
+  \item \textbf{Sequential:} \texttt{WellModelMatrixAdapter<Matrix, Vector, Vector>}
+  \item \textbf{Parallel:}
+        \texttt{WellModelGhostLastMatrixAdapter<Matrix, Vector, Vector, true>}
+\end{itemize}
+
+\subsection{Krylov operator application}
+
+The combined operator's \texttt{apply()} does two steps:
+
+\begin{lstlisting}[caption={WellModelMatrixAdapter::apply() (WellOperators.hpp:244--251)}]
+void apply(const X& x, Y& y) const override {
+    A_.mv(x, y);            // y  = A * x
+    wellOper_.apply(x, y);   // y -= C^T * D^{-1} * B * x
+}
+\end{lstlisting}
+
+The matrix-vector product $y = A\,x$ uses the \emph{unmodified} matrix, then
+\texttt{wellOper\_.apply()} adds the Schur complement correction
+$-C^T D^{-1} B\,x$ \textbf{on the fly} during each Krylov iteration.
+
+The \texttt{WellModelAsLinearOperator::apply()} iterates over all wells and
+calls \texttt{well->apply(x, Ax)} on each one.
+\texttt{StandardWellEquations::apply()} computes:
+\[
+  Ax \leftarrow Ax - C^T D^{-1} B\,x
+\]
+using three steps: $B_x = B\,x$, then $D^{-1} B_x$, then $Ax \mathrel{-}=
+C^T (D^{-1} B_x)$.
+
+\subsection{Preconditioner (CPR)}
+
+The CPR preconditioner operates on the \emph{unmodified} matrix $A$ (obtained
+via \texttt{op.getmat()}).  This is important: even though the Krylov
+operator applies $\hat{A} = A - C D^{-1} B$ via the combined operator, the
+preconditioner only sees $A$.  The well corrections are not reflected in the
+preconditioner.
+
+The key code path is in \texttt{WellOperators.hpp} (line~263):
+\begin{lstlisting}[caption={WellModelMatrixAdapter::getmat() — returns unmodified $A$}]
+const matrix_type& getmat() const override { return A_; }
+\end{lstlisting}
+All preconditioners (CPR, ILU0, DILU, etc.) obtain their matrix through
+\texttt{op.getmat()}, which is called by the \texttt{StandardPreconditioners}
+factory functions when constructing the preconditioner.  Since
+\texttt{WellModelMatrixAdapter} stores \texttt{A\_} as the original reservoir
+matrix (without Schur complement modifications), the preconditioner and the
+Krylov operator are \textbf{inconsistent}: CPR approximates $A^{-1}$ while the
+Krylov solver applies $\hat{A} = A - C D^{-1} B$.  This inconsistency is
+acceptable in practice because the well coupling term $C D^{-1} B$ is
+typically a low-rank perturbation of $A$.
+
+\subsection{Well solution recovery}
+
+Identical to Path~A: $x_w = D^{-1}(b_w - B\,x_r)$.
+
+\subsection{Summary of Path B}
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, minimum width=5.5cm, minimum height=0.9cm,
+              text centered, font=\small},
+  arr/.style={-{Stealth[length=3mm]}, thick},
+  note/.style={font=\small\itshape, text width=6cm},
+]
+  \node[box, fill=gray!10]   (asm)  {Assembly: $A$ unchanged (no Schur complement)};
+  \node[box, fill=blue!10, below=0.5cm of asm]  (rhs)  {Assembly: $b_r \leftarrow b_r - C^T D^{-1} b_w$};
+  \node[box, fill=orange!10, below=0.5cm of rhs] (op)   {Operator: $A\,x - C^T D^{-1} B\,x$ (matrix + well op)};
+  \node[box, fill=green!10, below=0.5cm of op]  (krylov){Krylov: preconditioner sees only $A$};
+  \node[box, fill=green!10, below=0.5cm of krylov](iter){Each iteration: operator applies $\hat{A}\,x$ on the fly};
+  \node[box, fill=red!10, below=0.5cm of iter](rec)  {Recovery: $x_w = D^{-1}(b_w - B\,x_r)$};
+
+  \draw[arr] (asm) -- (rhs);
+  \draw[arr] (rhs) -- (op);
+  \draw[arr] (op) -- (krylov);
+  \draw[arr] (krylov) -- (iter);
+  \draw[arr] (iter) -- (rec);
+
+  \node[note, right=1.5cm of asm] {Smaller sparsity pattern (no well fill-in)};
+  \node[note, right=1.5cm of op]  {WellModelMatrixAdapter};
+  \node[note, right=1.5cm of krylov] {CPR preconditions $A$, not $\hat{A}$};
+\end{tikzpicture}
+\end{center}
+
+% ===================================================================
+\section{Side-by-Side Comparison}
+\label{sec:comparison}
+% ===================================================================
+
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{p{4.5cm}p{5cm}p{5cm}}
+\toprule
+\textbf{Aspect} & \textbf{\texttt{=true}} & \textbf{\texttt{=false}} \\
+\midrule
+Jacobian matrix $A$ &
+  Modified: $\hat{A} = A - C D^{-1} B$ &
+  Unmodified: $A$ \\
+\addlinespace
+Matrix sparsity &
+  Extra entries for well connections (denser) &
+  No extra entries (sparser) \\
+\addlinespace
+RHS $b_r$ &
+  Modified: $\hat{b}_r = b_r - C D^{-1} b_w$ &
+  Modified: same \\
+\addlinespace
+Krylov operator &
+  \texttt{MatrixAdapter} (plain $\hat{A}\cdot x$) &
+  \texttt{WellModelMatrixAdapter} ($A\cdot x$ + well op per iteration) \\
+\addlinespace
+Well op cost per Krylov iter. &
+  None (baked into matrix) &
+  $O(n_{\mathrm{perf}}^2)$ per well per mat-vec \\
+\addlinespace
+CPR preconditioner sees &
+  $\hat{A}$ (with well contributions) &
+  $A$ (without well contributions) \\
+\addlinespace
+Well solution recovery &
+  $x_w = D^{-1}(b_w - B x_r)$ &
+  Same \\
+\addlinespace
+Operator class (sequential) &
+  \texttt{Dune::MatrixAdapter} &
+  \texttt{WellModelMatrixAdapter} \\
+\addlinespace
+Operator class (parallel) &
+  \texttt{GhostLastMatrixAdapter} &
+  \texttt{WellModelGhostLastMatrixAdapter} \\
+\bottomrule
+\end{tabular}
+\caption{Comparison of the two well-contributions modes.}
+\label{tab:comparison}
+\end{table}
+
+% ===================================================================
+\section{Detailed Call Chain}
+\label{sec:callchain}
+% ===================================================================
+
+\subsection{Assembly phase (both paths)}
+
+\begin{enumerate}
+  \item \texttt{BlackoilModel::assembleReservoir()} builds the reservoir
+        Jacobian $A$ and residual $b_r$.
+  \item \texttt{WellConnectionAuxiliaryModule::linearize()} iterates over wells
+        and calls \texttt{linearizeSingleWell()} for each.
+  \item Inside \texttt{linearizeSingleWell()}:
+        \begin{itemize}
+          \item If \texttt{useSystemSolver()}: returns immediately (system
+                solver handles wells separately).
+          \item If \texttt{addMatrixContributions()}: calls
+                \texttt{well->addWellContributions(jacobian)}, which runs
+                \texttt{StandardWellEquations::extract()} to add
+                $-C^T D^{-1} B$ to the Jacobian.
+          \item Always: calls \texttt{well->apply(r)} to modify the RHS:
+                $r \leftarrow r - C^T D^{-1} b_w$.
+        \end{itemize}
+\end{enumerate}
+
+\subsection{Solver setup (ISTLSolver::prepare)}
+
+\begin{enumerate}
+  \item If \texttt{useWellConn\_=false}: creates a \texttt{WellModelOperator}
+        wrapping the well model.
+  \item Calls \texttt{FlexibleSolverInfo::create()}, which:
+        \begin{itemize}
+          \item If \texttt{wellOperator\_==nullptr} (\texttt{=true}): creates
+                a plain matrix operator.
+          \item If \texttt{wellOperator\_!=nullptr} (\texttt{=false}): creates
+                a \texttt{WellModelMatrixAdapter} combining the matrix and well
+                operator.
+        \end{itemize}
+  \item Constructs \texttt{FlexibleSolver} with the operator, which creates the
+        Krylov solver (BiCGSTAB, etc.) and CPR preconditioner.
+\end{enumerate}
+
+\subsection{Krylov iteration}
+
+Each iteration of the outer Krylov solver (e.g.\ BiCGSTAB) calls:
+
+\begin{enumerate}
+  \item \textbf{Preconditioner apply:}
+        \texttt{preconditioner\_->apply(v, d)} --- the CPR preconditioner
+        operates on the matrix returned by \texttt{op.getmat()}, which is:
+        \begin{itemize}
+          \item $\hat{A}$ when \texttt{=true} (well contributions in matrix).
+          \item $A$ when \texttt{=false} (well contributions not in matrix).
+        \end{itemize}
+
+  \item \textbf{Operator apply:}
+        \texttt{op.apply(x, y)} or \texttt{op.applyscaleadd(\ldots)} ---
+        \begin{itemize}
+          \item When \texttt{=true}: \texttt{A\_.mv(x, y)} using $\hat{A}$.
+          \item When \texttt{=false}: \texttt{A\_.mv(x, y)} using $A$, then
+                \texttt{wellOper\_.apply(x, y)} adds $-C^T D^{-1} B\,x$.
+        \end{itemize}
+\end{enumerate}
+
+Note: BiCGSTAB calls both the preconditioner and operator \textbf{twice per
+iteration} (two half-steps); GMRES and FlexGMRES call each once per
+iteration.
+
+\subsection{Post-solve: well recovery}
+
+\texttt{WellConnectionAuxiliaryModule::postSolve(deltaX)} calls
+\texttt{BlackoilWellModel::recoverWellSolutionAndUpdateWellState(x)}, which for
+each well computes $x_w = D^{-1}(b_w - B\,x_r)$ via
+\texttt{StandardWellEquations::recoverSolutionWell()}.
+
+% ===================================================================
+\section{Implications for the CPR Preconditioner}
+\label{sec:cpr}
+% ===================================================================
+
+The choice of \texttt{--matrix-add-well-contributions} affects the CPR
+preconditioner in a subtle but important way:
+
+\begin{itemize}
+  \item With \texttt{=true}, CPR operates on $\hat{A} = A - C D^{-1} B$.
+        The pressure extraction (trueIMPES weights), the fine smoother
+        (ILU0/DILU), and the AMG coarse solver all see the Schur-complemented
+        matrix.  The matrix has additional fill-in from well connections.
+
+  \item With \texttt{=false}, CPR operates on $A$ alone.  The well
+        contributions are invisible to the preconditioner.  The matrix is
+        sparser, and the preconditioner is cheaper per application, but it
+        may be a less accurate approximation to the true system operator
+        $\hat{A}$.
+\end{itemize}
+
+In practice, \texttt{=true} often gives better convergence (fewer Krylov
+iterations) because the preconditioner accounts for well--cell coupling, but
+at a higher per-iteration cost due to the denser matrix.  The optimal choice
+depends on the model (number and type of wells, grid resolution, etc.).
+
+The CPR pressure equation (the coarse-level problem) is also affected:
+\begin{itemize}
+  \item With \texttt{=true} and \texttt{add\_wells=true} in the CPR config,
+        \texttt{WellModelMatrixAdapter::addWellPressureEquations()} adds
+        well pressure contributions to the pressure matrix used by AMG.
+  \item With \texttt{=false}, the same well pressure equations can still be
+        added (via the well operator), but they reflect the un-eliminated form.
+\end{itemize}
+
+% ===================================================================
+\section{Contrast with the System Solver}
+\label{sec:system}
+% ===================================================================
+
+The system solver (\texttt{--use-system-solver=true}) takes a fundamentally
+different approach: it does \textbf{not} perform Schur complement elimination
+at all.  Instead:
+
+\begin{enumerate}
+  \item The reservoir matrix $A$ is left unmodified.
+  \item The well matrices $B$, $C$, $D$ are extracted via
+        \texttt{addBCDMatrix()} and assembled into global blocks by
+        \texttt{WellMatrixMerger}.
+  \item The full $2 \times 2$ block system is solved directly by a coupled
+        Krylov solver with a block preconditioner
+        (\texttt{SystemPreconditioner}).
+  \item The well solution is obtained directly from the coupled solve (no
+        recovery step needed).
+\end{enumerate}
+
+When \texttt{useSystemSolver()=true}, \texttt{linearizeSingleWell()} returns
+immediately (line~162--164), bypassing both \texttt{addWellContributions()} and
+\texttt{apply(r)}.  The parameter \texttt{matrix\_add\_well\_contributions\_}
+is forced to \texttt{false} (line~85 of \texttt{BlackoilModelParameters.cpp}).
+
+% ===================================================================
+\section{Well Linear System: Standard Wells vs.\ Multisegment Wells}
+\label{sec:wellD}
+% ===================================================================
+
+Both code paths require solving linear systems involving the well--well matrix
+$D$.  The treatment differs fundamentally between standard wells and
+multisegment wells because of the size and structure of $D$.
+
+\subsection{Standard wells: trivial $D$ inversion}
+
+For a standard (non-multisegment) well, $D$ is a $1 \times 1$ block matrix
+with a single dense block of size \texttt{numWellEq} $\times$
+\texttt{numWellEq} (typically $4 \times 4$, stored as a
+\texttt{Dune::DynamicMatrix}).
+
+During assembly (\texttt{assembleWellEqWithoutIteration}), OPM computes
+$D^{-1}$ by a single dense block inversion:
+
+\begin{lstlisting}[caption={StandardWellEquations::invert() — trivial case}]
+void invert() {
+    invDuneD_ = duneD_;
+    detail::invertMatrix(invDuneD_[0][0]);  // 4x4 dense inversion
+}
+\end{lstlisting}
+
+This $D^{-1}$ is stored as \texttt{invDuneD\_} and reused everywhere:
+\begin{itemize}
+  \item \textbf{Jacobian Schur complement} (\texttt{=true}):
+        \texttt{extract()} computes $A \mathrel{-}= C^T D^{-1} B$ using
+        stored \texttt{invDuneD\_} as a matrix multiply.
+  \item \textbf{RHS modification} (always):
+        \texttt{apply(r)} computes $r \mathrel{-}= C^T D^{-1} b_w$ as
+        \texttt{invDuneD\_.mv(resWell\_, invDrw\_)}.
+  \item \textbf{Krylov operator} (\texttt{=false}):
+        \texttt{apply(x, Ax)} computes $Ax \mathrel{-}= C^T D^{-1} B x$ as
+        \texttt{invDuneD\_.mv(Bx\_, invDBx)}.
+  \item \textbf{Well recovery} (post-solve):
+        \texttt{recoverSolutionWell()} computes $x_w = D^{-1}(b_w - Bx_r)$
+        as \texttt{invDuneD\_.mv(resWell, xw)}.
+\end{itemize}
+
+The cost is negligible: one $4 \times 4$ dense inversion per Newton step,
+then $O(1)$ matrix-vector products per use.
+
+\subsection{Multisegment wells: UMFPACK factorisation of $D$}
+
+For a multisegment well, $D$ is an $n_{\text{seg}} \times n_{\text{seg}}$
+sparse block matrix (\texttt{Dune::BCRSMatrix} of \texttt{numWellEq}
+$\times$ \texttt{numWellEq} blocks), where $n_{\text{seg}}$ is the number of
+well segments.  The sparsity pattern follows the segment connectivity (parent--
+child relationships in the well tree), so $D$ is banded but \textbf{not
+diagonal}.  Direct dense inversion is impractical for large segment counts.
+
+Instead, OPM factorises $D$ using UMFPACK (a sparse LU solver):
+
+\begin{lstlisting}[caption={MultisegmentWellEquations::createSolver() — UMFPACK factorisation}]
+void createSolver() {
+    if (duneDSolver_)
+        return;  // already factored, reuse
+    duneDSolver_ = std::make_shared<Dune::UMFPack<DiagMatWell>>(duneD_, 0);
+}
+\end{lstlisting}
+
+\texttt{createSolver()} is called once during well assembly
+(\texttt{assembleWellEqWithoutIteration}), after $D$ has been populated.
+The LU factorisation is stored in \texttt{duneDSolver\_} and reused for all
+subsequent solves within the same Newton step.
+
+\subsubsection{How each operation uses the factorisation}
+
+\paragraph{RHS modification (always).}
+\texttt{apply(BVector\& r)} solves $D z = b_w$ and computes
+$r \mathrel{-}= C^T z$:
+
+\begin{lstlisting}[caption={MultisegmentWellEquations::apply(r) — RHS Schur complement}]
+void apply(BVector& r) const {
+    // z = D^{-1} * resWell_  (via UMFPACK triangular solves)
+    const BVectorWell invDrw = mswellhelpers::applyUMFPack(*duneDSolver_, resWell_);
+    // r -= C^T * z
+    duneC_.mmtv(invDrw, r);
+}
+\end{lstlisting}
+
+Cost: one UMFPACK forward/back-substitution ($O(n_{\text{seg}}$
+$\cdot$ \texttt{numWellEq}$^2$)), plus one sparse matrix-transpose-vector
+product.
+
+\paragraph{Krylov operator (\texttt{=false}).}
+\texttt{apply(const BVector\& x, BVector\& Ax)} solves $Dz = Bx$ at every
+matrix-vector product in the Krylov iteration:
+
+\begin{lstlisting}[caption={MultisegmentWellEquations::apply(x, Ax) — Krylov operator}]
+void apply(const BVector& x, BVector& Ax) const {
+    BVectorWell Bx(duneB_.N());
+    parallelB_.mv(x, Bx);                     // Bx = B * x
+    // z = D^{-1} * Bx  (UMFPACK solve)
+    const BVectorWell invDBx = mswellhelpers::applyUMFPack(*duneDSolver_, Bx);
+    duneC_.mmtv(invDBx, Ax);                   // Ax -= C^T * z
+}
+\end{lstlisting}
+
+This is the dominant cost in the \texttt{=false} path: \textbf{one UMFPACK
+solve per matrix-vector product per well}.  With BiCGSTAB (two mat-vecs per
+iteration) and $k$ iterations, a single multisegment well requires $2k$
+UMFPACK solves per Newton step.
+
+\paragraph{Jacobian Schur complement (\texttt{=true}).}
+\texttt{extract(SparseMatrixAdapter\& jacobian)} must form the full dense
+matrix $D^{-1}$ explicitly, because the Schur complement $C^T D^{-1} B$
+requires arbitrary column access into $D^{-1}$.
+
+\begin{lstlisting}[caption={MultisegmentWellEquations::extract() — builds full $D^{-1}$}]
+void extract(SparseMatrixAdapter& jacobian) const {
+    // Build full dense D^{-1} by solving D * e_j = e_j for each column.
+    const auto invDuneD = mswellhelpers::invertWithUMFPack<BVectorWell>(
+        duneD_.M(), numWellEq, *duneDSolver_);
+    // A -= C^T * invDuneD * B  (element-by-element)
+    for each (rowC, colC) in C:
+        for each (rowB, colB) in B:
+            jacobian[row_index][col_index] -= C^T[colC] * invDuneD[rowC][rowB] * B[rowB][colB]
+}
+\end{lstlisting}
+
+\texttt{invertWithUMFPack()} constructs the dense $D^{-1}$ by passing each
+basis vector through the UMFPACK factorisation:
+
+\begin{lstlisting}[caption={invertWithUMFPack() — column-by-column inversion via UMFPACK}]
+Dune::Matrix<block_type> inv(size, size);
+for (int ii = 0; ii < size; ++ii) {
+    for (int jj = 0; jj < bsize; ++jj) {
+        e[ii][jj] = 1.0;
+        auto col = applyUMFPack(linsolver, e);  // D^-1 * e
+        // store column of D^-1
+        for (int cc = 0; cc < size; ++cc)
+            for (int dd = 0; dd < bsize; ++dd)
+                inv[cc][ii][dd][jj] = col[cc][dd];
+        e[ii][jj] = 0.0;
+    }
+}
+\end{lstlisting}
+
+This requires $n_{\text{seg}} \times \texttt{numWellEq}$ UMFPACK solves to
+build the full inverse.  It is performed \textbf{once per Newton step} during
+assembly, not during the Krylov iteration.
+
+\paragraph{Well solution recovery (post-solve).}
+\texttt{recoverSolutionWell()} solves $x_w = D^{-1}(b_w - B\,x_r)$:
+
+\begin{lstlisting}[caption={MultisegmentWellEquations::recoverSolutionWell()}]
+BVectorWell resWell = resWell_;
+parallelB_.mmv(x, resWell);           // resWell -= B * x_r
+xw = mswellhelpers::applyUMFPack(*duneDSolver_, resWell);  // xw = D^-1 * resWell
+\end{lstlisting}
+
+One UMFPACK solve per well, once after convergence.
+
+\subsection{Cost comparison for multisegment wells}
+
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{p{3.5cm}p{5cm}p{5cm}}
+\toprule
+\textbf{Operation}
+  & \textbf{\texttt{=true}}
+  & \textbf{\texttt{=false}} \\
+\midrule
+UMFPACK factorisation
+  & Once per Newton step
+  & Once per Newton step \\
+\addlinespace
+Jacobian assembly ($D^{-1}$)
+  & Full dense $D^{-1}$ via $n_{\text{seg}} \cdot 4$ UMFPACK solves
+  & Not needed \\
+\addlinespace
+RHS modification
+  & 1 UMFPACK solve
+  & 1 UMFPACK solve \\
+\addlinespace
+Per Krylov mat-vec
+  & None (well contributions in matrix)
+  & 1 UMFPACK solve per mat-vec per well \\
+\addlinespace
+Well recovery
+  & 1 UMFPACK solve
+  & 1 UMFPACK solve \\
+\addlinespace
+Total UMFPACK solves per Newton ($k$ Krylov iters, BiCGSTAB)
+  & $n_{\text{seg}} \cdot 4 + 2$
+  & $2k + 2$ \\
+\bottomrule
+\end{tabular}
+\caption{UMFPACK solve count per multisegment well per Newton step.  The
+crossover depends on $n_{\text{seg}}$ (segments) and $k$ (Krylov iterations).}
+\label{tab:umfpack}
+\end{table}
+
+For a well with $n_{\text{seg}} = 50$ segments:
+\begin{itemize}
+  \item \texttt{=true}: $50 \times 4 + 2 = 202$ UMFPACK solves (at assembly),
+        but zero cost during the Krylov iteration.
+  \item \texttt{=false}: $2k + 2$ UMFPACK solves.  With $k = 20$ BiCGSTAB
+        iterations this gives $42$ solves --- significantly fewer.
+\end{itemize}
+
+However, the \texttt{=true} path also adds fill-in to the reservoir matrix
+(denser sparsity pattern), which increases the cost of every ILU/AMG operation
+inside CPR.  The \texttt{=false} path keeps the reservoir matrix sparser but
+pays the per-iteration UMFPACK cost.
+
+\subsection{Key implementation detail: \texttt{applyUMFPack()}}
+
+All $D$-system solves for multisegment wells go through a single helper in
+\texttt{MSWellHelpers.cpp}:
+
+\begin{lstlisting}[caption={applyUMFPack() — the common solve entry point}]
+template <typename MatrixType, typename VectorType>
+VectorType applyUMFPack(Dune::UMFPack<MatrixType>& linsolver, VectorType x) {
+    VectorType y(x.size());
+    y = 0.;
+    Dune::InverseOperatorResult res;
+    linsolver.apply(y, x, res);  // y = D^{-1} * x
+    // check for NaN/Inf (singularity detection)
+    for (auto& block : y)
+        for (auto& elem : block)
+            if (std::isinf(elem) || std::isnan(elem))
+                OPM_THROW(NumericalProblem, "singular D matrix");
+    return y;
+}
+\end{lstlisting}
+
+The UMFPACK factorisation (\texttt{duneDSolver\_}) is shared across all
+operations within a Newton step.  It is invalidated (\texttt{reset()}) at the
+start of each assembly (\texttt{clear()}) and recreated by
+\texttt{createSolver()}.
+
+\subsection{Standard well vs.\ multisegment well: summary}
+
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{lll}
+\toprule
+\textbf{Aspect} & \textbf{Standard well} & \textbf{Multisegment well} \\
+\midrule
+$D$ structure & $1 \times 1$ block ($4 \times 4$ dense) & $n_{\text{seg}} \times n_{\text{seg}}$ sparse \\
+$D$ inversion & \texttt{invertMatrix()} — $O(1)$ & UMFPACK LU factorisation \\
+$D^{-1}$ storage & Stored as \texttt{invDuneD\_} & Not stored (solved on demand) \\
+Solver type & Dense block inverse & \texttt{Dune::UMFPack<DiagMatWell>} \\
+\texttt{float} support & Yes & No (UMFPACK requires \texttt{double}) \\
+\bottomrule
+\end{tabular}
+\caption{$D$-system handling: standard vs.\ multisegment wells.}
+\end{table}
+
+% ===================================================================
+\section{Source File Reference}
+\label{sec:files}
+% ===================================================================
+
+All paths relative to \texttt{opm-simulators/opm/simulators/}.
+
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{lp{8.5cm}}
+\toprule
+\textbf{File} & \textbf{Role} \\
+\midrule
+\texttt{flow/BlackoilModelParameters.cpp}
+  & Reads \texttt{MatrixAddWellContributions}, forces \texttt{false} for system solver \\
+\texttt{wells/WellConnectionAuxiliaryModule.hpp}
+  & \texttt{addNeighbors()}: sparsity; \texttt{linearize()}: assembly;
+    \texttt{postSolve()}: recovery \\
+\texttt{wells/WellInterface.hpp}
+  & Declares virtual \texttt{apply(x,Ax)}, \texttt{apply(r)},
+    \texttt{addWellContributions()} \\
+\texttt{wells/StandardWell\_impl.hpp}
+  & Implements \texttt{apply()} with the \texttt{matrix\_add\_well\_contributions\_}
+    guard \\
+\texttt{wells/StandardWellEquations.cpp}
+  & \texttt{extract()}: Schur complement on Jacobian;
+    \texttt{apply()}: operator-form Schur complement;
+    \texttt{invert()}: dense $D^{-1}$ for standard wells;
+    \texttt{recoverSolutionWell()}: well recovery \\
+\texttt{wells/MultisegmentWellEquations.cpp}
+  & \texttt{extract()}: Schur complement via \texttt{invertWithUMFPack()};
+    \texttt{apply()}: operator-form via \texttt{applyUMFPack()};
+    \texttt{createSolver()}: UMFPACK factorisation of $D$;
+    \texttt{recoverSolutionWell()}: well recovery via UMFPACK \\
+\texttt{wells/MSWellHelpers.cpp}
+  & \texttt{applyUMFPack()}: common UMFPACK solve with NaN/Inf check;
+    \texttt{invertWithUMFPack()}: builds full dense $D^{-1}$ column by column \\
+\texttt{linalg/ISTLSolver.hpp}
+  & Stores \texttt{useWellConn\_}; conditionally creates \texttt{wellOperator\_} \\
+\texttt{linalg/ISTLSolver.cpp}
+  & \texttt{FlexibleSolverInfo::create()}: selects plain vs.\ combined operator \\
+\texttt{linalg/WellOperators.hpp}
+  & \texttt{WellModelAsLinearOperator}: wraps well model as operator;
+    \texttt{WellModelMatrixAdapter}: combined matrix+well operator;
+    \texttt{GhostLastMatrixAdapter}: plain parallel operator \\
+\texttt{wells/BlackoilWellModel\_impl.hpp}
+  & \texttt{recoverWellSolutionAndUpdateWellState()}: dispatches Schur
+    recovery vs.\ system solver path \\
+\bottomrule
+\end{tabular}
+\caption{Key source files for the well-contributions code paths.}
+\end{table}
+
+\vfill
+\begin{center}
+\small\itshape
+This document was generated by Claude (Anthropic) based on analysis of the
+\texttt{opm-syssolver} source code.  It has not been independently verified.
+\end{center}
+
+\end{document}

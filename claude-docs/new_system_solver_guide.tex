@@ -1,0 +1,831 @@
+% new_system_solver_guide.tex
+% Step-by-step guide for implementing a new coupled system solver
+% (like system_cpr) in the opm-syssolver framework.
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+
+% -------------------------------------------------------------------
+% Code listing style
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+}
+
+\lstdefinestyle{json}{
+  basicstyle=\ttfamily\small,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  tabsize=2,
+  showstringspaces=false,
+  captionpos=b,
+}
+\lstset{style=cpp}
+
+% -------------------------------------------------------------------
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+  citecolor=green!50!black,
+}
+
+% -------------------------------------------------------------------
+\title{How to Implement a New Coupled System Solver\\
+       in \texttt{opm-syssolver}}
+\author{OPM System Solver --- \texttt{opm-syssolver}}
+\date{April 2026}
+% -------------------------------------------------------------------
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document is a step-by-step guide for a developer who wants to implement a
+new coupled reservoir--well preconditioner (analogous to \texttt{system\_cpr})
+within the \texttt{opm-syssolver} framework.  It explains the architecture that
+a new solver must plug into, which files to create and modify, and how to test
+the result.  Throughout, we use the existing \texttt{system\_cpr}
+implementation as a concrete reference.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Prerequisites}
+\label{sec:prereqs}
+% ===================================================================
+
+Before you begin, make sure you understand:
+
+\begin{enumerate}
+  \item \textbf{The block structure.}  The system solver operates on the fully
+        coupled $2 \times 2$ block system
+        \[
+          \underbrace{\begin{pmatrix} A & C \\ B & D \end{pmatrix}}_{\mathcal{S}}
+          \begin{pmatrix} x_r \\ x_w \end{pmatrix}
+          =
+          \begin{pmatrix} b_r \\ b_w \end{pmatrix},
+        \]
+        where $A$ is the reservoir block ($3 \times 3$ local blocks for
+        standard black-oil), $D$ is the well--well block ($4 \times 4$ local
+        blocks), and $B$, $C$ are the rectangular coupling blocks.
+
+  \item \textbf{The Dune solver framework.}  OPM's linear algebra is built on
+        DUNE-ISTL.  You should be comfortable with:
+        \begin{itemize}
+          \item \texttt{Dune::BCRSMatrix} and \texttt{Dune::BlockVector},
+          \item \texttt{Dune::InverseOperator} (solvers like BiCGSTAB, GMRES),
+          \item \texttt{Dune::Preconditioner} and
+                \texttt{Dune::PreconditionerWithUpdate},
+          \item \texttt{Dune::FlexibleSolver} (OPM's runtime-configurable
+                wrapper).
+        \end{itemize}
+
+  \item \textbf{The type aliases in \texttt{SystemTypes.hpp}.}  All system
+        solver code uses the following template aliases (defined in
+        \path{opm-simulators/opm/simulators/linalg/system/SystemTypes.hpp}):
+
+\begin{lstlisting}[caption={Key type aliases (SystemTypes.hpp)}]
+inline constexpr int numResDofs = 3;   // 3-phase blackoil
+inline constexpr int numWellDofs = 4;  // standard + MSW wells
+
+template<typename Scalar>
+using RRMatrixT = Dune::BCRSMatrix<MatrixBlock<Scalar, 3, 3>>;
+using RWMatrixT = Dune::BCRSMatrix<FieldMatrix<Scalar, 3, 4>>;
+using WRMatrixT = Dune::BCRSMatrix<FieldMatrix<Scalar, 4, 3>>;
+using WWMatrixT = Dune::BCRSMatrix<FieldMatrix<Scalar, 4, 4>>;
+
+using ResVectorT  = Dune::BlockVector<FieldVector<Scalar, 3>>;
+using WellVectorT = Dune::BlockVector<FieldVector<Scalar, 4>>;
+using SystemVectorT = Dune::MultiTypeBlockVector<
+                          ResVectorT<Scalar>, WellVectorT<Scalar>>;
+\end{lstlisting}
+
+        The \texttt{SystemMatrixT<Scalar>} class provides a lightweight view
+        over the four sub-blocks with the Dune \texttt{mv}/\texttt{usmv}
+        interface, plus row-access syntax \texttt{S[\_0][\_0]}.
+
+  \item \textbf{The current constraint:} only standard 3-phase black-oil
+        (\texttt{numEq == 3}) is supported.  This is enforced at runtime by
+        \texttt{ISTLSolverRuntimeOptionProxy}.
+\end{enumerate}
+
+% ===================================================================
+\section{Architecture Overview}
+\label{sec:arch}
+% ===================================================================
+
+The system solver framework has four layers.  A new solver must provide
+components at layers 1--3; layer 4 is shared infrastructure.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{clll}
+\toprule
+\textbf{Layer} & \textbf{Component} & \textbf{Role} & \textbf{Example file} \\
+\midrule
+1 & Preconditioner  & Your algorithm     & \texttt{SystemPreconditioner.hpp} \\
+2 & Factory         & Registers the name & \texttt{SystemPreconditionerFactory.hpp} \\
+3 & Default config  & \texttt{setupXxx()} & \texttt{setupPropertyTree.cpp} \\
+4 & Solver class    & Shared             & \texttt{ISTLSolverSystem.hpp} \\
+4 & Runtime dispatch& Shared             & \texttt{ISTLSolverRuntimeOptionProxy.hpp} \\
+4 & Well extraction & Shared             & \texttt{WellMatrixMerger.hpp} \\
+4 & Well interface  & Shared             & \texttt{WellInterface.hpp} \\
+\bottomrule
+\end{tabular}
+\caption{System solver layers.  You only need to create files for layers 1--3.}
+\label{tab:layers}
+\end{table}
+
+\subsection{How the pieces connect (data flow)}
+
+When \texttt{--use-system-solver=true} is set, the following happens every
+Newton iteration:
+
+\begin{enumerate}
+  \item \textbf{Dispatch.}  \texttt{ISTLSolverRuntimeOptionProxy} creates an
+        \texttt{ISTLSolverSystem} (CPU) or \texttt{ISTLSolverGPUSystem} (GPU).
+
+  \item \textbf{Prepare.}  \texttt{ISTLSolverSystem::prepare()} calls
+        \texttt{wellModel().addBCDMatrix()} to collect per-well $B_i$, $C_i$,
+        $D_i$ blocks, then uses \texttt{WellMatrixMerger} to assemble them
+        into global $B$, $C$, $D$ matrices.  It wires these into a
+        \texttt{SystemMatrixT} view.
+
+  \item \textbf{Solver creation.}  On the first call (or when well DOFs
+        change), \texttt{createSystemSolver()} builds a
+        \texttt{Dune::FlexibleSolver} over the \texttt{SystemMatrixT}.  The
+        \texttt{FlexibleSolver} reads the JSON/PropertyTree config, finds the
+        preconditioner name (\texttt{"system\_cpr"}), and looks it up in
+        \texttt{PreconditionerFactory}.  Your factory registration
+        (Section~\ref{sec:step2}) is what makes this lookup work.
+
+  \item \textbf{Solve.}  \texttt{ISTLSolverSystem::solve()} runs the outer
+        Krylov solver (BiCGSTAB, GMRES, etc.) with your preconditioner as the
+        inner operator.
+
+  \item \textbf{Well solution.}  The well part of the solution vector is
+        returned via \texttt{getWellSolution()} and propagated back to the
+        well model in \texttt{BlackoilModel\_impl.hpp}.
+\end{enumerate}
+
+\noindent
+\textbf{Key insight:} steps 1, 2, 4, and 5 are handled entirely by the
+existing infrastructure.  Your new solver only needs to provide the
+preconditioner class (step 3's inner operator) and register it.
+
+% ===================================================================
+\section{Step 1: Write the Preconditioner}
+\label{sec:step1}
+% ===================================================================
+
+Create a new header in
+\texttt{opm-simulators/opm/simulators/linalg/system/}.  For example,
+\texttt{MySystemPreconditioner.hpp}.
+
+\subsection{Required interface}
+
+Your preconditioner must inherit from:
+\begin{lstlisting}
+Dune::PreconditionerWithUpdate<SystemVectorT<Scalar>,
+                               SystemVectorT<Scalar>>
+\end{lstlisting}
+
+This requires you to implement five methods:
+
+\begin{lstlisting}[caption={Methods to implement}]
+// Called once before the first Krylov iteration (usually empty).
+void pre(SystemVectorT<Scalar>& x, SystemVectorT<Scalar>& b) override;
+
+// The main preconditioner application: given residual d, compute
+// the update v such that v ~ S^{-1} d.
+void apply(SystemVectorT<Scalar>& v,
+           const SystemVectorT<Scalar>& d) override;
+
+// Called once after the Krylov loop (usually empty).
+void post(SystemVectorT<Scalar>& x) override;
+
+// Called when matrix values change but sparsity stays the same.
+// Must update any internal sub-solvers.
+void update() override;
+
+// Return the solver category (sequential or overlapping).
+Dune::SolverCategory::Category category() const override;
+\end{lstlisting}
+
+\subsection{Constructor signature}
+
+The \texttt{PreconditionerFactory} will call your constructor through the
+factory creator lambda.  The standard signature for a system preconditioner is:
+
+\begin{lstlisting}[caption={Standard constructor signature}]
+MySystemPreconditioner(
+    const SystemMatrixT<Scalar>& S,           // the 2x2 block system
+    const std::function<ResVectorT<Scalar>()>& weightsCalculator,
+    int pressureIndex,                         // typically 0 for blackoil
+    const Opm::PropertyTree& prm);             // config subtree
+\end{lstlisting}
+
+If your solver needs to support MPI-parallel runs, add an overload (or a
+template parameter) that also takes a \texttt{ResComm} (the reservoir
+communication object):
+
+\begin{lstlisting}[caption={Parallel constructor (if needed)}]
+MySystemPreconditioner(
+    const SystemMatrixT<Scalar>& S,
+    const std::function<ResVectorT<Scalar>()>& weightsCalculator,
+    int pressureIndex,
+    const Opm::PropertyTree& prm,
+    const ResComm& resComm);  // for parallel overlap sync
+\end{lstlisting}
+
+See \texttt{SystemPreconditioner.hpp} for how this is done with
+\texttt{std::enable\_if} to separate sequential and parallel constructors.
+
+\subsection{Accessing sub-blocks}
+
+Inside \texttt{apply()}, access the four matrix blocks through the
+\texttt{SystemMatrixT} reference:
+
+\begin{lstlisting}[caption={Accessing sub-blocks inside apply()}]
+void apply(SystemVectorT<Scalar>& v,
+           const SystemVectorT<Scalar>& d) override
+{
+    using namespace Dune::Indices;
+
+    const auto& A = S_[_0][_0];  // reservoir-reservoir (RRMatrixT)
+    const auto& C = S_[_0][_1];  // reservoir-well      (RWMatrixT)
+    const auto& B = S_[_1][_0];  // well-reservoir      (WRMatrixT)
+    const auto& D = S_[_1][_1];  // well-well           (WWMatrixT)
+
+    auto& v_r = v[_0];  // reservoir part of update
+    auto& v_w = v[_1];  // well part of update
+
+    const auto& d_r = d[_0];  // reservoir residual
+    const auto& d_w = d[_1];  // well residual
+
+    // ... your algorithm here ...
+}
+\end{lstlisting}
+
+\subsection{Using sub-solvers}
+
+You will almost certainly want internal sub-solvers for the reservoir and/or
+well sub-systems.  Use \texttt{Dune::FlexibleSolver} so that users can
+configure these from the JSON file:
+
+\begin{lstlisting}[caption={Creating internal sub-solvers}]
+// Reservoir sub-solver (e.g. CPR with AMG)
+auto resPrm = prm.get_child("reservoir_solver");  // JSON subtree
+auto resOp = std::make_unique<
+    Dune::MatrixAdapter<RRMatrixT<Scalar>,
+                        ResVectorT<Scalar>,
+                        ResVectorT<Scalar>>>(A);
+resSolver_ = std::make_unique<
+    Dune::FlexibleSolver<decltype(*resOp)>>(
+        *resOp, resPrm, weightsCalculator, pressureIndex);
+
+// Well sub-solver (e.g. UMFPACK or ILU0)
+auto wellPrm = prm.get_child("well_solver");
+auto wellOp = std::make_unique<
+    Dune::MatrixAdapter<WWMatrixT<Scalar>,
+                        WellVectorT<Scalar>,
+                        WellVectorT<Scalar>>>(D);
+wellSolver_ = std::make_unique<
+    Dune::FlexibleSolver<decltype(*wellOp)>>(
+        *wellOp, wellPrm, nullWeightsCalc, pressureIndex);
+\end{lstlisting}
+
+Remember: in \texttt{update()}, you must call
+\texttt{.preconditioner().update()} on each sub-solver to propagate matrix
+value changes.
+
+\subsection{Timing (optional but recommended)}
+
+The \texttt{SimulatorReportSingle} struct has fields for per-stage timing
+(\texttt{sys\_stage1\_time}, \texttt{sys\_stage2\_well\_time}, etc.).  You can
+hook into this by storing a \texttt{SimulatorReportSingle*} and updating
+the fields with \texttt{Dune::Timer}.  See the existing
+\texttt{SystemPreconditioner::apply()} for the pattern.
+
+\subsection{Reference: the system\_cpr algorithm}
+
+For reference, the existing \texttt{system\_cpr} applies three stages:
+
+\begin{enumerate}
+  \item \textbf{Stage 1: Reservoir CPR solve.}  Apply the reservoir solver
+        (CPR+AMG) to the reservoir residual.  Update both residuals:
+        $d_r \mathrel{-}= A \cdot \Delta x_r$, \;
+        $d_w \mathrel{-}= C \cdot \Delta x_r$.
+
+  \item \textbf{Stage 2: Well solve + reservoir smoothing.}  Apply the well
+        solver to the well residual, update residuals, then apply the reservoir
+        smoother.
+
+  \item \textbf{Stage 3: Final well solve.}  Apply the well solver one more
+        time to the updated well residual.
+\end{enumerate}
+
+Your new preconditioner can have any number of stages and any algorithm --- the
+framework does not constrain this.
+
+% ===================================================================
+\section{Step 2: Register in the Preconditioner Factory}
+\label{sec:step2}
+% ===================================================================
+
+Create a factory header, e.g.\
+\texttt{MySystemPreconditionerFactory.hpp}, in the same
+\texttt{linalg/system/} directory.  This file registers your preconditioner
+name (e.g.\ \texttt{"my\_system\_precond"}) so that the
+\texttt{PreconditionerFactory} can find it when reading the JSON config.
+
+The registration pattern uses full specialisations of the
+\texttt{StandardPreconditioners} struct, with \texttt{detail::} helpers to
+factor out the shared logic.
+
+\begin{lstlisting}[caption={Factory registration (simplified)}]
+#pragma once
+#include "MySystemPreconditioner.hpp"
+#include "SystemPreconditionerFactory.hpp"  // for operator types
+#include <opm/simulators/linalg/PreconditionerFactory.hpp>
+
+namespace Opm { namespace detail {
+
+template<typename Scalar>
+void addMyPrecondSeq()
+{
+    using O = SystemSeqOpT<Scalar>;      // from SystemPreconditionerFactory.hpp
+    using F = PreconditionerFactory<O, Dune::Amg::SequentialInformation>;
+    using V = SystemVectorT<Scalar>;
+
+    F::addCreator("my_system_precond",
+        [](const O& op, const PropertyTree& prm,
+           const std::function<V()>& sysWeightCalc,
+           std::size_t pressureIndex) {
+            // Extract reservoir weights from the system weight calculator
+            std::function<ResVectorT<Scalar>()> resWeightCalc;
+            if (sysWeightCalc) {
+                resWeightCalc = [sysWeightCalc]() {
+                    return sysWeightCalc()[Dune::Indices::_0];
+                };
+            }
+            return std::make_shared<MySystemPreconditioner<Scalar>>(
+                op.getmat(), resWeightCalc, pressureIndex, prm);
+        });
+}
+
+// Add parallel variants if needed (see SystemPreconditionerFactory.hpp
+// for addSystemCprParSeq and addSystemCprPar patterns).
+
+}} // namespace Opm::detail
+
+// Full specialisation for double
+template <>
+struct StandardPreconditioners<SystemSeqOpT<double>,
+                              Dune::Amg::SequentialInformation, void> {
+    static void add() {
+        detail::addSystemCprSeq<double>();       // keep existing
+        detail::addMyPrecondSeq<double>();        // add yours
+    }
+};
+
+// Same for float, and for parallel operator types if needed.
+\end{lstlisting}
+
+\textbf{Important:} the existing \texttt{SystemPreconditionerFactory.hpp}
+already provides the \texttt{StandardPreconditioners} specialisations for the
+system operator types.  You have two options:
+
+\begin{enumerate}[label=(\alph*)]
+  \item \textbf{Modify the existing factory} by adding your
+        \texttt{addCreator} call inside the existing \texttt{add()} methods.
+        This is simpler but couples your code to the existing file.
+
+  \item \textbf{Create a separate factory file} with its own
+        specialisations.  This requires careful ordering of the specialisations
+        (or a different registration mechanism) to avoid ODR conflicts.
+\end{enumerate}
+
+For most cases, option (a) is recommended: just add your
+\texttt{F::addCreator()} call next to the existing \texttt{"system\_cpr"}
+registration in \texttt{SystemPreconditionerFactory.hpp}.
+
+% ===================================================================
+\section{Step 3: Add a Default Configuration Builder}
+\label{sec:step3}
+% ===================================================================
+
+When users run with \texttt{--linear-solver=my\_system\_precond} (without a
+JSON file), the solver framework calls a configuration builder to produce a
+default \texttt{PropertyTree}.  You need to add your builder function in two
+places.
+
+\subsection{Add the builder function}
+
+In \path{opm-simulators/opm/simulators/linalg/setupPropertyTree.cpp}, add a
+function that constructs a full default config:
+
+\begin{lstlisting}[caption={Default configuration builder (setupPropertyTree.cpp)}]
+PropertyTree
+setupMySystemPrecond(const std::string& conf,
+                     const FlowLinearSolverParameters& p)
+{
+    using namespace std::string_literals;
+    PropertyTree prm;
+
+    // Outer solver
+    prm.put("maxiter", p.linear_solver_maxiter_);
+    prm.put("tol", p.linear_solver_reduction_);
+    prm.put("verbosity", p.linear_solver_verbosity_);
+    prm.put("solver", "bicgstab"s);   // or flexgmres, gmres
+
+    // Top-level preconditioner name (must match your factory registration)
+    prm.put("preconditioner.type", "my_system_precond"s);
+
+    // Sub-solver configs — structure these however your preconditioner
+    // reads them in its constructor.
+    prm.put("preconditioner.reservoir_solver.maxiter", 1);
+    prm.put("preconditioner.reservoir_solver.solver", "loopsolver"s);
+    prm.put("preconditioner.reservoir_solver.preconditioner.type", "cpr"s);
+    // ... more reservoir solver config ...
+
+    prm.put("preconditioner.well_solver.maxiter", 1);
+    prm.put("preconditioner.well_solver.solver", "umfpack"s);
+    // ... more well solver config ...
+
+    return prm;
+}
+\end{lstlisting}
+
+\subsection{Register the config name}
+
+In the same file, add a routing entry in the
+\texttt{setupPropertyTree()} function (around line~236 of the current code):
+
+\begin{lstlisting}[caption={Config name routing}]
+if (conf == "my_system_precond") {
+    if (!linearSolverMaxIterSet)
+        p.linear_solver_maxiter_ = 20;
+    if (!linearSolverReductionSet)
+        p.linear_solver_reduction_ = 0.005;
+    return setupMySystemPrecond(conf, p);
+}
+\end{lstlisting}
+
+Also add the function declaration in \texttt{setupPropertyTree.hpp}.
+
+\subsection{Update FlowLinearSolverParameters (optional)}
+
+In \path{FlowLinearSolverParameters.cpp}, the \texttt{UseSystemSolver} code
+path validates the \texttt{--linear-solver} value.  Currently it accepts
+\texttt{"system\_cpr"} or any \texttt{.json} file.  If you want your new name
+to be accepted as a bare string (not requiring a JSON file), add it to the
+validation logic:
+
+\begin{lstlisting}[caption={Solver name validation (FlowLinearSolverParameters.cpp)}]
+if (Parameters::Get<Parameters::UseSystemSolver>()) {
+    const bool isJsonFile = /* ... */;
+    if (!isJsonFile
+        && linsolver_ != "system_cpr"
+        && linsolver_ != "my_system_precond") {
+        // ...
+        linsolver_ = "system_cpr";  // fallback default
+    }
+}
+\end{lstlisting}
+
+% ===================================================================
+\section{Step 4: Build and Compile}
+\label{sec:step4}
+% ===================================================================
+
+\subsection{CMakeLists}
+
+If your new preconditioner is header-only (like
+\texttt{SystemPreconditioner.hpp}), no CMake changes are needed --- headers are
+found through the include path.
+
+If you add a \texttt{.cpp} file (for explicit template instantiations), add it
+to \texttt{CMakeLists\_files.cmake} in the appropriate section.  Look for
+where \texttt{SystemPreconditioner.cpp} is listed and add yours nearby.
+
+\subsection{Explicit instantiations}
+
+If your preconditioner uses heavy template machinery, you may want explicit
+instantiations for \texttt{double} (and optionally \texttt{float}) in a
+\texttt{.cpp} file to reduce compile times.  This is not strictly required for
+a header-only approach, but the existing \texttt{SystemPreconditioner.cpp} does
+it and it is recommended.
+
+\subsection{Building}
+
+\begin{lstlisting}[language=bash, style=cpp]
+cd opm-simulators/build
+cmake -DCMAKE_BUILD_TYPE=Release -DUSE_OPENMP=ON ..
+make -j8 flow_blackoil
+\end{lstlisting}
+
+% ===================================================================
+\section{Step 5: Create a JSON Configuration File}
+\label{sec:step5}
+% ===================================================================
+
+While the default config builder (Step~3) provides a starting point, most
+benchmarking uses explicit JSON files.  The JSON structure mirrors the
+\texttt{PropertyTree} hierarchy.  Here is a template:
+
+\begin{lstlisting}[style=json, caption={Example JSON config}]
+{
+    "maxiter": "20",
+    "tol": "1e-3",
+    "verbosity": "0",
+    "solver": "flexgmres",
+    "preconditioner": {
+        "type": "my_system_precond",
+        "reservoir_solver": {
+            "maxiter": "1",
+            "tol": "0.005",
+            "verbosity": "0",
+            "solver": "loopsolver",
+            "preconditioner": {
+                "type": "cpr",
+                "weight_type": "trueimpes",
+                "finesmoother": { "type": "paroverilu0" },
+                "coarsesolver": {
+                    "maxiter": "1",
+                    "solver": "loopsolver",
+                    "preconditioner": { "type": "amg" }
+                }
+            }
+        },
+        "well_solver": {
+            "maxiter": "1",
+            "tol": "1e-3",
+            "verbosity": "0",
+            "solver": "umfpack",
+            "preconditioner": {
+                "type": "paroverilu0",
+                "relaxation": "1"
+            }
+        }
+    }
+}
+\end{lstlisting}
+
+The sub-tree names (\texttt{reservoir\_solver}, \texttt{well\_solver}) are
+entirely up to your preconditioner's constructor --- the framework does not
+impose a fixed structure.  However, using the same names as
+\texttt{system\_cpr} is recommended for consistency and to simplify the
+benchmarking scripts.
+
+\textbf{Important:} the \texttt{reservoir\_solver} sub-tree name is also used
+by \texttt{ISTLSolverSystem::createSystemSolver()} to derive CPR weights.  If
+you use a different name, update the weight extraction logic there.
+
+% ===================================================================
+\section{Step 6: Test}
+\label{sec:step6}
+% ===================================================================
+
+\subsection{Basic smoke test}
+
+\begin{lstlisting}[language=bash, style=cpp]
+./opm-simulators/build/bin/flow_blackoil <DECK.DATA> \
+    --use-system-solver=true \
+    --linear-solver=my_config.json
+\end{lstlisting}
+
+Or with the built-in default config:
+
+\begin{lstlisting}[language=bash, style=cpp]
+./opm-simulators/build/bin/flow_blackoil <DECK.DATA> \
+    --use-system-solver=true \
+    --linear-solver=my_system_precond
+\end{lstlisting}
+
+\subsection{Regression: system\_cpr must still work}
+
+\begin{lstlisting}[language=bash, style=cpp]
+./opm-simulators/build/bin/flow_blackoil <DECK.DATA> \
+    --use-system-solver=true \
+    --linear-solver=system_cpr
+\end{lstlisting}
+
+\subsection{Regression: standard solver (no system solver)}
+
+\begin{lstlisting}[language=bash, style=cpp]
+./opm-simulators/build/bin/flow_blackoil <DECK.DATA>
+\end{lstlisting}
+
+This confirms that the standard CPR path (without \texttt{--use-system-solver})
+is unaffected by your changes.
+
+\subsection{Benchmarking}
+
+Use the benchmark workflow to compare your solver against the existing ones:
+
+\begin{lstlisting}[language=bash, style=cpp]
+cd benchmark
+./run-system-variants.sh <MODEL_NAME> <DATA_PATH>
+python3 summaries.py logs/ <MODEL_PREFIX> <TIMESTAMP> summaries/out.txt
+python3 data-extract.py 1 summaries/out.txt db/out
+\end{lstlisting}
+
+% ===================================================================
+\section{Complete File Checklist}
+\label{sec:checklist}
+% ===================================================================
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llp{7cm}}
+\toprule
+\textbf{Action} & \textbf{File} & \textbf{What to do} \\
+\midrule
+Create & \texttt{linalg/system/MySystemPreconditioner.hpp}
+       & Your preconditioner class (Section~\ref{sec:step1}) \\
+\addlinespace
+Modify & \texttt{linalg/system/SystemPreconditionerFactory.hpp}
+       & Add \texttt{F::addCreator("my\_system\_precond", ...)}
+         (Section~\ref{sec:step2}) \\
+\addlinespace
+Modify & \texttt{linalg/setupPropertyTree.cpp}
+       & Add \texttt{setupMySystemPrecond()} and route the config name
+         (Section~\ref{sec:step3}) \\
+\addlinespace
+Modify & \texttt{linalg/setupPropertyTree.hpp}
+       & Declare \texttt{setupMySystemPrecond()} \\
+\addlinespace
+Modify & \texttt{linalg/FlowLinearSolverParameters.cpp}
+       & (Optional) Add your name to the validation whitelist \\
+\addlinespace
+Modify & \texttt{CMakeLists\_files.cmake}
+       & (If you have a .cpp) Add your source file \\
+\addlinespace
+Create & \texttt{my\_config.json}
+       & JSON configuration for testing and benchmarking \\
+\bottomrule
+\end{tabular}
+\caption{Complete file checklist for adding a new system preconditioner.}
+\label{tab:checklist}
+\end{table}
+
+% ===================================================================
+\section{What You Do NOT Need to Touch}
+\label{sec:donot}
+% ===================================================================
+
+The following files are shared infrastructure and should \emph{not} need
+modification for a new preconditioner (unless you are changing the block
+structure or adding GPU support):
+
+\begin{itemize}
+  \item \texttt{SystemTypes.hpp} --- type aliases for the $2 \times 2$ system
+  \item \texttt{SystemMatrixT} --- the matrix view class
+  \item \texttt{ISTLSolverSystem.hpp} --- the CPU solver class that calls
+        \texttt{FlexibleSolver} (handles prepare/solve/getWellSolution)
+  \item \texttt{ISTLSolverRuntimeOptionProxy.hpp} --- dispatch logic
+  \item \texttt{WellMatrixMerger.hpp} --- merges per-well B/C/D into globals
+  \item \texttt{WellInterface.hpp} --- declares \texttt{addBCDMatrix()}
+  \item \texttt{StandardWell*.hpp}, \texttt{MultisegmentWell*.hpp},
+        \texttt{BlackoilWellModel*.hpp} --- implement \texttt{addBCDMatrix()}
+  \item \texttt{BlackoilModelParameters.hpp/.cpp} --- forces
+        \texttt{matrix\_add\_well\_contributions=false}
+  \item \texttt{BlackoilModel\_impl.hpp} --- propagates well solution via
+        \texttt{getWellSolution()}
+  \item \texttt{AbstractISTLSolver.hpp} --- defines \texttt{WellSolutionView}
+  \item \texttt{MultiComm.hpp} --- multi-communicator for parallel runs
+\end{itemize}
+
+% ===================================================================
+\section{Common Pitfalls}
+\label{sec:pitfalls}
+% ===================================================================
+
+\begin{enumerate}
+  \item \textbf{Forgetting \texttt{update()}.}  If your \texttt{update()}
+        method does not propagate to all internal sub-solvers, the
+        preconditioner will silently use stale matrix values after the first
+        Newton step.  This typically manifests as convergence on the first
+        time step but divergence on subsequent ones.
+
+  \item \textbf{Residual bookkeeping.}  After each sub-solve, you must update
+        the residual using the off-diagonal blocks.  For example, after a
+        reservoir solve that produces $\Delta x_r$, update:
+        \[
+          d_r \mathrel{-}= A \cdot \Delta x_r, \qquad
+          d_w \mathrel{-}= C \cdot \Delta x_r.
+        \]
+        Forgetting an off-diagonal update is the most common algorithmic bug.
+
+  \item \textbf{Parallel synchronisation.}  In MPI-parallel runs, reservoir
+        overlap DOFs must be synchronised (\texttt{copyOwnerToAll}) before
+        each reservoir sub-solve.  Without this, the AMG coarsening sees stale
+        data in the overlap region and the preconditioner breaks on multiple
+        ranks.
+
+  \item \textbf{Factory registration for all operator types.}  In a parallel
+        build, \texttt{PreconditionerFactory} is instantiated for three
+        operator/comm combinations:
+        \begin{itemize}
+          \item \texttt{SystemSeqOpT<Scalar>} + \texttt{SequentialInformation}
+          \item \texttt{SystemParOpT<Scalar>} + \texttt{SequentialInformation}
+          \item \texttt{SystemParOpT<Scalar>} + \texttt{SystemComm}
+        \end{itemize}
+        Your \texttt{addCreator} must be registered for all three
+        (see the three \texttt{detail::} helpers in
+        \texttt{SystemPreconditionerFactory.hpp}).
+
+  \item \textbf{Weight calculator extraction.}  The system-level weight
+        calculator returns a \texttt{SystemVectorT} (reservoir + well), but
+        your reservoir sub-solver expects a \texttt{ResVectorT}.  Use
+        \texttt{sysWeightCalc()[\_0]} to extract the reservoir part.  If you
+        skip this, CPR weight calculations will crash.
+
+  \item \textbf{Well solver weight calculator.}  The well sub-solver in
+        \texttt{system\_cpr} passes a null weights calculator
+        (\texttt{std::function<WellVectorT<Scalar>()>()}).  This is fine
+        because well solvers (UMFPACK, ILU0, DILU) do not use CPR-style
+        weights.  If you write a well sub-solver that does need weights, you
+        will need to provide one.
+
+  \item \textbf{JSON ``type'' field must match factory name exactly.}  The
+        name you pass to \texttt{F::addCreator("my\_system\_precond", ...)}
+        must match the \texttt{"preconditioner.type"} value in the JSON file
+        character-for-character.
+\end{enumerate}
+
+% ===================================================================
+\section{Summary}
+\label{sec:summary}
+% ===================================================================
+
+Adding a new coupled system preconditioner requires:
+
+\begin{enumerate}
+  \item Writing a class that inherits from
+        \texttt{PreconditionerWithUpdate<SystemVectorT, SystemVectorT>} and
+        implements \texttt{apply()}, \texttt{update()}, and
+        \texttt{category()}.
+
+  \item Registering its name in \texttt{PreconditionerFactory} via
+        \texttt{addCreator()} in \texttt{SystemPreconditionerFactory.hpp}.
+
+  \item Adding a default config builder in \texttt{setupPropertyTree.cpp} and
+        routing the config name.
+
+  \item Creating a JSON configuration file for testing and benchmarking.
+\end{enumerate}
+
+The rest of the framework --- matrix assembly, well extraction, outer Krylov
+solver, well solution propagation --- is handled automatically by the existing
+infrastructure.
+
+\vfill
+\begin{center}
+\small\itshape
+This document was generated by Claude (Anthropic) based on analysis of the
+\texttt{opm-syssolver} source code.  It has not been independently verified.
+\end{center}
+
+\end{document}

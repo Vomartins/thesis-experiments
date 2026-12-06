@@ -1,0 +1,839 @@
+% gpu_system_cpr_backend_unification.tex
+% Describes how the GPU backend of the system_cpr preconditioner reuses the
+% CPU classes through Backend and Blocks traits, as in the PR branch
+% pr/gpu-system-solver (4 commits on top of upstream, October 2026).
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tocloft}
+\usepackage{titlesec}
+
+% Allow line breaks after underscores in identifiers and paths.
+\let\oldunderscore\_
+\renewcommand{\_}{\oldunderscore\allowbreak}
+\emergencystretch=3em
+\sloppy
+
+% -------------------------------------------------------------------
+% Code listing style
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+  morekeywords={constexpr,nullptr,override,noexcept,static_assert,
+                template,typename,using,auto,decltype,concept,
+                requires,if,else,return,struct,class,namespace},
+}
+\lstset{style=cpp}
+
+% -------------------------------------------------------------------
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+  citecolor=green!50!black,
+}
+
+% Highlight box for guide conformance
+\usepackage{mdframed}
+\newmdenv[
+  linecolor=green!60!black,
+  linewidth=1.5pt,
+  backgroundcolor=green!5,
+  frametitle={\textsc{Porting Guide Conformance}},
+  frametitlebackgroundcolor=green!15,
+  roundcorner=5pt,
+]{guidebox}
+
+% -------------------------------------------------------------------
+\title{GPU Backend for the \texttt{system\_cpr} Preconditioner:\\
+       One Implementation through Backend Traits}
+\author{OPM System Solver --- \texttt{opm-syssolver}}
+\date{November 2026}
+% -------------------------------------------------------------------
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document describes how the GPU backend of the \texttt{system\_cpr}
+preconditioner is built on the existing CPU classes rather than on copies
+of them, as implemented in the PR branch \texttt{pr/gpu-system-solver}.
+The branch has four commits on top of upstream OPM, which already contains
+the CPU system solver (PR~\#7111).  \texttt{SystemPreconditioner} gets a
+trailing \texttt{Backend} template parameter and \texttt{SystemMatrix} a
+trailing \texttt{Blocks} parameter.  Both default to the CPU types, so the
+existing CPU instantiations and their callers do not change.  The GPU
+backend adds a GPU system vector, a GPU traits struct, a solver class that
+uploads the coupled system, and a factory registration.  The reservoir
+sub-solvers run on the GPU; the well sub-solver stays on the CPU.  The
+document maps the design against the OPM GPU porting guide
+(\texttt{doc/developer/gpu/porting\_to\_gpu.md}), lists where and why it
+deviates from the guide's \texttt{GpuBuffer}/\texttt{GpuView} pattern,
+and summarises the tests and validation runs.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Motivation}
+% ===================================================================
+
+The \texttt{system\_cpr} preconditioner (upstream PR~\#7111) solves the
+coupled reservoir--well system
+\[
+S = \begin{bmatrix} A & C \\ B & D \end{bmatrix},
+\]
+where $A$ is the reservoir block, $C$ and $B$ are the reservoir--well and
+well--reservoir couplings, and $D$ is the well block.  One application has
+three stages:
+\begin{enumerate}
+  \item Pressure stage: a reservoir CPR solve on $A$ (or, with
+        \texttt{add\_wells}, a CPRW solve on the full system; CPU only).
+  \item A well solve on $D$, followed by a reservoir smoother on $A$.
+  \item A final well solve.
+\end{enumerate}
+Upstream only supports \texttt{--linear-solver-accelerator=cpu} for this
+preconditioner.  The goal of the PR is to run the same algorithm with the
+reservoir work on the GPU, without a second copy of the algorithm.
+
+\begin{guidebox}
+The porting guide states:
+\begin{quote}
+\textbf{Golden rule: edit, do not duplicate.}
+The goal is to add GPU support \emph{to the existing class} by templating
+it on its storage container.  \textbf{Do not create a separate GPU class.}
+\end{quote}
+The PR edits \texttt{SystemPreconditioner.hpp} and \texttt{SystemTypes.hpp}
+in place.  \texttt{GpuSystemPreconditioner} and \texttt{GpuSystemMatrix}
+are aliases of the CPU templates with GPU traits, not separate classes.
+\end{guidebox}
+
+An earlier prototype (June 2026, branch with a \texttt{gpusystem/}
+directory) started from a separate \texttt{GpuSystemPreconditioner} class
+and later merged it into the CPU one.  The PR branch was rebuilt from
+upstream in October 2026, so the history it presents contains no
+duplicate class at any point.
+
+% ===================================================================
+\section{Commits}
+\label{sec:commits}
+% ===================================================================
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lp{4.2cm}p{7.3cm}}
+\toprule
+\textbf{Commit} & \textbf{Title} & \textbf{Content} \\
+\midrule
+\texttt{c20ef65e6} & OPM\_HOST\_DEVICE annotator added to WellState &
+  \texttt{OPM\_HOST\_DEVICE} on \texttt{GroupStateHelper::wellState()}.
+  Without it, hipcc fails to compile when it is used as the C++ compiler. \\
+\texttt{c16a908f3} & Allow non-square GpuSparseMatrixGeneric &
+  Optional column count and \texttt{M()}; only for scalar CSR.  Needed
+  for the $3{\times}4$ and $4{\times}3$ coupling blocks. \\
+\texttt{4bda724a7} & Add backend traits to the system solver &
+  \texttt{Backend} parameter on \texttt{SystemPreconditioner},
+  \texttt{Blocks} parameter on \texttt{SystemMatrix}, new
+  \texttt{CpuSystemBackend.hpp}.  CPU behaviour unchanged; builds on its own. \\
+\texttt{80b40b231} & Add GPU backend for the system\_cpr preconditioner &
+  GPU types, traits, solver, factory registration, built-in defaults,
+  solver selection and the new unit test. \\
+\bottomrule
+\end{tabular}
+\caption{Commits of \texttt{pr/gpu-system-solver} on top of upstream
+(\texttt{53c7ceab9}).  In total 19 files, $+1830$/$-233$ lines.}
+\end{table}
+
+The third commit is a pure refactoring: it only changes how the CPU code
+is written.  This lets a reviewer check it separately from the GPU code,
+and it keeps \texttt{git bisect} useful on CPU-only builds.
+
+% ===================================================================
+\section{The Traits Pattern}
+\label{sec:pattern}
+% ===================================================================
+
+\subsection{Why not \texttt{GpuBuffer}/\texttt{GpuView}?}
+
+The porting guide's canonical pattern templates a class on a
+\emph{storage container} (\texttt{template<class> class Storage}),
+defaulting to \texttt{VectorWithDefaultAllocator}, and adds
+\texttt{copy\_to\_gpu}/\texttt{make\_view} so that the object can be used
+inside kernels.  This fits data-holding classes whose GPU port replaces
+\texttt{std::vector} members.
+
+\texttt{SystemPreconditioner} is a different kind of class.  It is a
+host-side orchestrator: it owns sub-solvers and work vectors and calls
+them in order.  Its CPU-vs-GPU differences are:
+\begin{enumerate}
+  \item \textbf{Types}: \texttt{Dune::BCRSMatrix}/\texttt{Dune::BlockVector}
+        on the CPU, \texttt{GpuSparseMatrixWrapper},
+        \texttt{GpuSparseMatrixGeneric} and \texttt{GpuVector} on the GPU.
+        These do not come from a single \texttt{Storage<T>}.
+  \item \textbf{Sub-solvers}: \texttt{Dune::FlexibleSolver<ResOp>} on the
+        CPU, \texttt{FlexibleSolverWrapper} on the GPU, with different
+        constructors and update calls.
+  \item \textbf{System vector}: \texttt{Dune::MultiTypeBlockVector} on the
+        CPU, which cannot hold GPU vectors, and a new
+        \texttt{GpuSystemVector} on the GPU.
+  \item \textbf{Parallelism}: the CPU path has a parallel instantiation
+        with \texttt{copyOwnerToAll}; the GPU path is sequential.
+\end{enumerate}
+No method of the preconditioner runs inside a kernel, so a
+\texttt{GpuView} of it would have no use.
+
+\subsection{Two traits parameters}
+
+The PR uses two traits structs, each a trailing template parameter with a
+CPU default.
+
+\begin{lstlisting}[caption={\texttt{SystemPreconditioner} signature (\texttt{system/SystemPreconditioner.hpp})}]
+template <class Scalar,
+          class ResOp,
+          class ResComm = Dune::Amg::SequentialInformation,
+          class Backend = CpuSystemBackend<Scalar, ResOp, ResComm>>
+class SystemPreconditioner
+    : public Dune::PreconditionerWithUpdate<typename Backend::SysVector,
+                                            typename Backend::SysVector>
+{
+    static_assert(std::is_same_v<typename Backend::Scalar, Scalar>);
+    static_assert(std::is_same_v<typename Backend::ResComm, ResComm>);
+    ...
+};
+\end{lstlisting}
+
+\begin{lstlisting}[caption={\texttt{SystemMatrix} signature (\texttt{system/SystemTypes.hpp})}]
+template <typename Scalar>
+struct SystemBlockTypes {
+    static constexpr bool isGpu = false;
+    using RR = RRMatrix<Scalar>;
+    using RW = RWMatrix<Scalar>;
+    using WR = WRMatrix<Scalar>;
+    using WW = WWMatrix<Scalar>;
+    using Vector = SystemVector<Scalar>;
+};
+
+template <typename Scalar, class Blocks = SystemBlockTypes<Scalar>>
+class SystemMatrix { ... };
+\end{lstlisting}
+
+The first three parameters of \texttt{SystemPreconditioner} are kept,
+so the upstream spellings
+\texttt{SystemPreconditioner<T, SeqResOperator<T>>} and
+\texttt{SystemPreconditioner<T, ParResOperator<T>, ParResComm>} still
+name the same CPU instantiations, and \texttt{SystemMatrix<Scalar>} still
+names the CPU matrix.  The \texttt{static\_assert}s catch a backend that
+does not match the leading parameters.
+
+The GPU side is two aliases:
+
+\begin{lstlisting}[caption={GPU aliases (\texttt{gpuistl/GpuSystemTypes.hpp}, \texttt{gpuistl/GpuSystemBackend.hpp})}]
+template <typename Scalar>
+using GpuSystemMatrix = SystemMatrix<Scalar, GpuSystemBlockTypes<Scalar>>;
+
+template <typename Scalar>
+using GpuSystemPreconditioner
+    = SystemPreconditioner<Scalar,
+                           typename GpuSystemBackend<Scalar>::ResOperator,
+                           Dune::Amg::SequentialInformation,
+                           GpuSystemBackend<Scalar>>;
+\end{lstlisting}
+
+\subsection{Backend interface}
+
+Both backends (\texttt{CpuSystemBackend} in \texttt{system/},
+\texttt{gpuistl::GpuSystemBackend} in \texttt{gpuistl/}) provide:
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{4.3cm}>{\raggedright\arraybackslash}p{10cm}}
+\toprule
+\textbf{Member} & \textbf{Purpose} \\
+\midrule
+\texttt{isGpu}            & Compile-time switch for \texttt{if constexpr} \\
+\texttt{isParallel}       & Compile-time switch for the parallel constructor
+                            and overlap synchronisation (always \texttt{false} on the GPU) \\
+\texttt{hasPerfectUpdate} & Returned by \texttt{hasPerfectUpdate()}:
+                            \texttt{true} on the CPU, \texttt{false} on the GPU \\
+\texttt{Scalar}, \texttt{ResComm} & Checked against the leading template parameters \\
+\texttt{SysMatrix}, \texttt{SysVector} & System matrix and vector types \\
+\texttt{ResWork}, \texttt{WellWork} & Work vector types (\texttt{BlockVector} or \texttt{GpuVector}) \\
+\texttt{ResOperator}      & Reservoir operator; an empty placeholder on the GPU \\
+\texttt{ResSolver}        & \texttt{Dune::FlexibleSolver<ResOp>} or
+                            \texttt{FlexibleSolverWrapper<GpuRRMatrix, GpuVector, Dune::Communication<int>>} \\
+\midrule
+\texttt{res(v)}, \texttt{well(v)} & Reservoir and well parts of a system vector \\
+\texttt{resize(v, nBlocks, bs)} & Size a work vector from a block count
+                                  (\texttt{resize(nBlocks)} on the CPU,
+                                  \texttt{resize(nBlocks*bs)} on the GPU) \\
+\texttt{setZero(v)}, \texttt{add(y, x)} & $v = 0$, $y \mathrel{+}= x$ \\
+\texttt{mmv(M, x, y)}     & $y \mathrel{-}= M x$
+                            (\texttt{M.mmv} on the CPU, \texttt{M.usmv(-1, x, y)} on the GPU) \\
+\texttt{cpuWellMatrix(S)} & The host matrix $D$ that the well sub-solver works on
+                            (\texttt{*S.D} or \texttt{**S.hostD}) \\
+\texttt{updateResSolver(s)} & Update a reservoir sub-solver after new matrix values \\
+\bottomrule
+\end{tabular}
+\caption{Backend traits used by \texttt{SystemPreconditioner}.}
+\end{table}
+
+On the GPU, \texttt{setZero}, \texttt{add} and \texttt{mmv} do nothing
+when a vector is empty, which is the case for the well part of a run
+without open wells; see Section~\ref{sec:nowells}.
+
+% ===================================================================
+\section{Guide Conformance: Point-by-Point Analysis}
+\label{sec:conformance}
+% ===================================================================
+
+\subsection{Golden rule: edit, do not duplicate}
+
+\begin{guidebox}
+\textbf{Status: satisfied.}
+
+\texttt{SystemPreconditioner.hpp} and \texttt{SystemTypes.hpp} are edited
+in place.  There is one implementation of the three-stage algorithm and
+one implementation of the system matrix products; the GPU names are
+aliases of them.  The new GPU files hold only what has no CPU counterpart:
+the system vector, the traits, the upload logic and the registration.
+\end{guidebox}
+
+\subsection{Template parameterisation}
+
+\begin{guidebox}
+\textbf{Status: spirit satisfied; mechanism adapted.}
+
+The guide prescribes \texttt{template<class> class Storage =
+VectorWithDefaultAllocator}.  The PR uses a trailing traits parameter
+instead (\texttt{Backend}, \texttt{Blocks}), with a CPU default.  It
+generalises the storage parameter to everything that differs between the
+backends: types, sub-solver construction and a few vector operations.
+\end{guidebox}
+
+\subsection{CPU default unchanged}
+
+\begin{guidebox}
+\textbf{Status: satisfied.}
+
+The guide requires the CPU default instantiation to be ``behaviourally
+identical to the class before the porting work''.
+\texttt{CpuSystemBackend} forwards each operation to the call the upstream
+code made (\texttt{mmv}, \texttt{= 0.0}, \texttt{+=},
+\texttt{preconditioner().update()}), and \texttt{SystemPreconditioner.cpp},
+\texttt{SystemPreconditionerFactory.hpp} and \texttt{ISTLSolverSystem.hpp}
+are not touched.  The only CPU-visible change in \texttt{SystemMatrix} is
+that the well block products are skipped when the well vector is empty,
+where they were no-ops before.  Members used only on the GPU are
+\texttt{ConditionalStorage<isGpu, \ldots>}, which holds no data on the
+CPU.
+\end{guidebox}
+
+\subsection{Compile-time dispatch with \texttt{if constexpr}}
+
+\begin{guidebox}
+\textbf{Status: satisfied.}
+
+The guide recommends guarding host-only paths with \texttt{if constexpr}
+or a \texttt{static\_assert}.  \texttt{SystemPreconditioner} uses
+\texttt{if constexpr} for:
+\begin{enumerate}
+  \item \texttt{initSubSolvers()}: GPU (\texttt{FlexibleSolverWrapper}
+        on \texttt{*S\_.A}), CPU parallel, and CPU sequential construction;
+        the GPU branch rejects \texttt{add\_wells}.
+  \item \texttt{apply\-Pressure\-Stage()}, \texttt{update\-Pressure\-Stage()},
+        \texttt{update\-For\-Changed\-Well\-Structure()}: the CPRW stage is only
+        compiled for the CPU.
+  \item \texttt{applyWellSolver()}: host round-trip on the GPU.
+  \item \texttt{syncResVector()}, \texttt{category()}: overlap
+        synchronisation only for the parallel CPU instantiation.
+  \item \texttt{resizeWellWorkVectors()}: the host well vectors exist
+        only on the GPU.
+\end{enumerate}
+\end{guidebox}
+
+\subsection{Constructor selection}
+
+\begin{guidebox}
+\textbf{Status: satisfied.}
+
+The sequential and parallel constructors use C++20 \texttt{requires}
+clauses, as upstream already did, so a parallel constructor cannot be
+called on a sequential or GPU backend:
+\begin{lstlisting}
+SystemPreconditioner(const SysMatrix& S,
+                     const std::function<SysVector()>& weightsCalculator,
+                     int pressureIndex,
+                     const Opm::PropertyTree& prm)
+    requires(!isParallel);
+
+SystemPreconditioner(const SysMatrix& S,
+                     const std::function<SysVector()>& weightsCalculator,
+                     int pressureIndex,
+                     const Opm::PropertyTree& prm,
+                     const ResComm& resComm)
+    requires(isParallel);
+\end{lstlisting}
+\end{guidebox}
+
+\subsection{Tests in \texttt{tests/gpuistl/}}
+
+\begin{guidebox}
+\textbf{Status: satisfied, with a \texttt{.cpp} instead of a \texttt{.cu} file.}
+
+The new test \texttt{tests/gpuistl/test\_GpuSystemTypes.cpp} is registered
+with \texttt{ADD\_CUDA\_OR\_HIP\_FILE} and added to the
+\texttt{opm-simulators\_tests\_hook} list, as the guide asks.  It is a
+\texttt{.cpp} file because it launches no kernels of its own; see
+Section~\ref{sec:testing}.
+\end{guidebox}
+
+% ===================================================================
+\section{Implementation Choices}
+\label{sec:choices}
+% ===================================================================
+
+\subsection{One \texttt{SystemMatrix} over CPU or GPU blocks}
+
+The block pointers of \texttt{SystemMatrix} take their types from
+\texttt{Blocks}, and its products work on \texttt{Blocks::Vector}:
+
+\begin{lstlisting}[caption={\texttt{SystemMatrix} members and product (abridged)}]
+const typename Blocks::RR* A = nullptr; // (0,0) reservoir
+const typename Blocks::RW* C = nullptr; // (0,1) reservoir-well coupling
+const typename Blocks::WR* B = nullptr; // (1,0) well-reservoir coupling
+const typename Blocks::WW* D = nullptr; // (1,1) well
+
+// GPU matrices only: host copy of D, on which the well sub-solver runs.
+ConditionalStorage<Blocks::isGpu, const WWMatrix<Scalar>*> hostD;
+
+void mv(const VectorType& x, VectorType& y) const
+{
+    using namespace Dune::Indices;
+    A->mv(x[_0], y[_0]);
+    if (x[_1].dim() > 0) {
+        C->umv(x[_1], y[_0]);
+        B->mv(x[_0], y[_1]);
+        D->umv(x[_1], y[_1]);
+    }
+}
+\end{lstlisting}
+
+The products index the vector with \texttt{x[\_0]} and \texttt{x[\_1]}.
+\texttt{GpuSystemVector} provides the same \texttt{operator[]} as the
+\texttt{MultiTypeBlockVector}, which lets one \texttt{SystemMatrix}
+implementation serve both backends.  \texttt{Dune::MatrixAdapter} then
+gives the outer Krylov operator on the GPU,
+\texttt{GpuSystemSeqOp<Scalar>}, as on the CPU.
+
+\subsection{\texttt{GpuSystemVector}}
+
+\texttt{SystemVector} is a \texttt{Dune::MultiTypeBlockVector}, which
+cannot hold \texttt{GpuVector}s.  \texttt{GpuSystemVector} is a plain pair
+of flat device vectors, \texttt{res} and \texttt{well}, with the operations
+the Dune Krylov solvers need (\texttt{=}, \texttt{+=}, \texttt{-=},
+\texttt{*=}, \texttt{axpy}, \texttt{dot}, \texttt{two\_norm},
+\texttt{dim}) and a size-only \texttt{operator<<} (Dune's GMRes streams
+vectors on breakdown).  The layout follows the CPU one: \texttt{res} holds
+\texttt{numResDofs} scalars per reservoir block and \texttt{well}
+\texttt{numWellDofs} per well block.
+
+\subsection{Device storage of the four blocks}
+
+\begin{itemize}
+  \item $A$ is a \texttt{GpuSparseMatrixWrapper} (block-sparse,
+        $3{\times}3$ blocks).  Its pattern is fixed for the run, so after
+        the first upload only the values are copied
+        (\texttt{updateNonzeroValues}).
+  \item $B$, $C$, $D$ are \texttt{GpuSparseMatrixGeneric} in scalar CSR.
+        The coupling blocks are $4{\times}3$ and $3{\times}4$, which the
+        block-sparse format cannot store, and all three are empty when no
+        well is open, which only the scalar format handles.  The commit
+        \texttt{c16a908f3} adds the column count and \texttt{M()} that a
+        non-square matrix needs; non-square matrices are only allowed with
+        block size~1.
+  \item \texttt{makeScalarGpuMatrix} expands a block matrix to scalar CSR,
+        and \texttt{updateScalarGpuMatrix} refreshes only its values when
+        the pattern is unchanged.
+\end{itemize}
+
+\subsection{Runs without open wells}
+\label{sec:nowells}
+
+When no well is open, the well part of every system vector is empty and
+$B$, $C$, $D$ have no rows or columns.  CPU products on empty vectors are
+no-ops, but the GPU matrices and vectors reject them.  The PR handles this
+in three places: \texttt{SystemMatrix} skips the well block products when
+\texttt{x[\_1].dim() == 0}, \texttt{GpuSystemVector} skips its well part,
+and the GPU backend's \texttt{setZero}/\texttt{add}/\texttt{mmv} skip empty
+vectors.  \texttt{applyWellSolver} returns at once when the host well
+vector is empty.  This is covered by the unit tests and by the
+\texttt{SPE1CASE2\_NOWELLS} and ``all wells shut'' validation cases.
+
+\subsection{Well solver: CPU solve with a host round-trip}
+
+$D$ is small (one $4{\times}4$ block per well segment), and the default
+well solver is UMFPACK, which has no GPU version.  The well sub-solver is
+therefore a CPU \texttt{Dune::FlexibleSolver} on both backends.  On the
+GPU it works on the merged host copy of $D$ (\texttt{hostD}), and each
+call copies the right-hand side to the host and the correction back:
+
+\begin{lstlisting}[caption={\texttt{applyWellSolver}}]
+void applyWellSolver(WellWork& sol, const WellWork& rhs)
+{
+    Dune::InverseOperatorResult well_result;
+    if constexpr (isGpu) {
+        if (hostWRes_->size() == 0) {
+            return;
+        }
+        rhs.copyToHost(*hostWRes_);
+        *hostDwSol_ = 0.0;
+        wellSolver_->apply(*hostDwSol_, *hostWRes_, well_result);
+        sol.copyFromHost(*hostDwSol_);
+    } else {
+        tmp_wRes_ = rhs;
+        wellSolver_->apply(sol, tmp_wRes_, well_result);
+    }
+}
+\end{lstlisting}
+
+\texttt{hostWRes\_} and \texttt{hostDwSol\_} are
+\texttt{ConditionalStorage<isGpu, WellVector<Scalar>>}.  Any CPU well
+configuration works, e.g.\ \texttt{umfpack} or \texttt{loopsolver} with
+\texttt{ilu0}.  The well vectors are a few hundred scalars, so the two
+copies per call cost little compared with the reservoir sub-solves.
+
+\begin{guidebox}
+\textbf{Guide alignment}: the guide allows the GPU instantiation to do
+less than the CPU one.  Here the GPU instantiation keeps the well solve on
+the host, where a direct solver is available.
+\end{guidebox}
+
+\subsection{Reservoir sub-solvers}
+
+On the GPU the reservoir smoother and solver are
+\texttt{FlexibleSolverWrapper}s built directly on \texttt{*S\_.A}, with
+\texttt{forceSerial = true}.  The wrapper builds its own operator, so the
+backend's \texttt{ResOperator} is an empty placeholder and the
+\texttt{rop\_} member stays null.  Any preconditioner registered for GPU
+operators can be used (\texttt{ilu0}, \texttt{dilu}, \texttt{jac},
+\texttt{cpr} with an AMG or ILU0 coarse solve).
+
+\texttt{FlexibleSolverWrapper} was only instantiated for the MPI
+communicator before.  The PR adds an instantiation for
+\texttt{Dune::Communication<int>} and guards its MPI branch with
+\texttt{if constexpr}, because that branch calls methods that the serial
+communicator does not have.
+
+The CPR weights reach the reservoir sub-solvers through the system weights
+calculator, which returns the reservoir part of a
+\texttt{GpuSystemVector}.  \texttt{quasiimpes} weights are computed on the
+GPU from $A$; \texttt{trueimpes} and \texttt{trueimpesanalytic} weights
+are computed on the CPU from the model and uploaded.
+
+\subsection{Updates}
+
+\begin{lstlisting}[caption={\texttt{update} and the backend update hooks}]
+void update() override
+{
+    updatePressureStage();          // CPRW (CPU) or Backend::updateResSolver
+    Backend::updateResSolver(*resSmoother_);
+    wellSolver_->preconditioner().update();
+}
+
+// CpuSystemBackend
+static void updateResSolver(ResSolver& s) { s.preconditioner().update(); }
+// GpuSystemBackend
+static void updateResSolver(ResSolver& s) { s.update(); }
+\end{lstlisting}
+
+\texttt{hasPerfectUpdate()} returns \texttt{Backend::hasPerfectUpdate},
+which is \texttt{false} on the GPU.
+
+\subsection{CPRW pressure stage is CPU only}
+
+\texttt{SystemCprwPressureStage} (the \texttt{add\_wells} option) works on
+CPU matrices.  Its member is still declared for every backend, but all its
+uses are inside \texttt{if constexpr (!isGpu)}, and the GPU branch of
+\texttt{initSubSolvers()} throws if \texttt{add\_wells} is set.
+
+\subsection{\texttt{ISTLSolverGPUSystem}}
+
+The GPU counterpart of \texttt{ISTLSolverSystem}
+(\texttt{gpuistl/ISTLSolverGPUSystem.hpp}) runs the coupled solve each
+Newton iteration:
+\begin{enumerate}
+  \item Collect the per-well $B$, $C$, $D$ blocks from the well model and
+        merge them with \texttt{WellMatrixMerger}.  If the well structure
+        is unchanged, only the values of the merged matrices are rewritten.
+  \item Upload: values of $A$; the well blocks are rebuilt on the device
+        when the structure changes, and refreshed in place otherwise.  The
+        reservoir right-hand side is copied; the well part is zero, as on
+        the CPU.
+  \item First call: build the outer \texttt{FlexibleSolver} over
+        \texttt{GpuSystemSeqOp} and check that its preconditioner is a
+        \texttt{GpuSystemPreconditioner}.  Changed well structure:
+        \texttt{updateForChangedWellStructure()}, which updates the
+        reservoir sub-solvers, rebuilds the well solver and resizes the
+        well work vectors.  Otherwise: \texttt{update()}.
+  \item Solve, and copy the reservoir part of the solution to the host.
+\end{enumerate}
+It throws for parallel runs.  \texttt{ISTLSolverRuntimeOptionProxy}
+selects it for \texttt{system\_cpr} with
+\texttt{--linear-solver-accelerator=gpu}, and gives an error naming the
+accelerator for any other non-CPU choice.
+
+\subsection{Built-in configuration}
+
+\texttt{setupSystemCPR} uses a \texttt{paroverilu0} reservoir smoother and
+Dune AMG for the CPR coarse solve, neither of which is available for GPU
+operators.  With the GPU accelerator it now picks a \texttt{dilu}
+smoother, as for the CPR fine smoother, and calls
+\texttt{setupGpuAmgBackend}, which selects Hypre or AMGX for the coarse
+solve.  The CPU defaults are unchanged.
+
+% ===================================================================
+\section{Files Changed}
+\label{sec:files}
+% ===================================================================
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{6.6cm}rr>{\raggedright\arraybackslash}p{5.4cm}}
+\toprule
+\textbf{File} & \textbf{+} & \textbf{$-$} & \textbf{Change} \\
+\midrule
+\endhead
+\multicolumn{4}{l}{\emph{Shared (CPU) code}} \\
+\texttt{system/SystemPreconditioner.hpp}   & 249 & 151 & \texttt{Backend} parameter, backend calls, GPU branches \\
+\texttt{system/SystemTypes.hpp}            &  48 &  12 & \texttt{Blocks} parameter, \texttt{hostD}, empty-well guards \\
+\texttt{system/CpuSystemBackend.hpp}       & 112 &   0 & New: CPU traits \\
+\texttt{setupPropertyTree.cpp}             &  19 &   3 & GPU defaults for \texttt{system\_cpr} \\
+\texttt{ISTLSolverRuntimeOptionProxy.hpp}  &  18 &   7 & Select \texttt{ISTLSolverGPUSystem} \\
+\texttt{wells/GroupStateHelper.hpp}        &   1 &   1 & \texttt{OPM\_HOST\_DEVICE} \\
+\midrule
+\multicolumn{4}{l}{\emph{GPU code}} \\
+\texttt{gpuistl/\allowbreak{}GpuSystemTypes.hpp}        & 269 &   0 & New: \texttt{GpuSystemVector}, \texttt{GpuSystemMatrix}, scalar CSR helpers \\
+\texttt{gpuistl/\allowbreak{}GpuSystemBackend.hpp}      & 128 &   0 & New: GPU traits, \texttt{GpuSystemPreconditioner} alias \\
+\texttt{gpuistl/\allowbreak{}ISTLSolverGPUSystem.hpp}   & 416 &   0 & New: GPU system solver \\
+\texttt{gpuistl/\allowbreak{}GpuSystemPreconditioner.cpp} & 87 &   0 & New: instantiation, \texttt{system\_cpr} registration \\
+\texttt{gpuistl/\allowbreak{}GpuSystemPreconditionerFactory.hpp} & 67 & 0 & New: \texttt{GpuSystemSeqOp}, \texttt{is\_gpu\_operator}, \texttt{StandardPreconditioners} \\
+\texttt{gpuistl/\allowbreak{}GpuSparseMatrixGeneric.\{hpp,cpp\}} & 44 & 15 & Non-square scalar CSR \\
+\texttt{gpuistl/\allowbreak{}detail/FlexibleSolverWrapper.cpp} & 73 & 37 & Serial-communicator instantiation \\
+\texttt{gpuistl/\allowbreak{}FlexibleSolver\_gpu\_instantiate.cpp} & 8 & 0 & Outer solver over \texttt{GpuSystemSeqOp} \\
+\texttt{gpuistl/\allowbreak{}PreconditionerFactory\_gpu\_instantiate.cpp} & 8 & 0 & Factory over \texttt{GpuSystemSeqOp} \\
+\midrule
+\multicolumn{4}{l}{\emph{Build and tests}} \\
+\texttt{tests/gpuistl/test\_GpuSystemTypes.cpp} & 266 & 0 & New unit test \\
+\texttt{CMakeLists\_files.cmake}, \texttt{CMakeLists.txt} & 8 & 0 & Register files and test \\
+\bottomrule
+\caption{Files changed by the four commits (paths under
+\texttt{opm/simulators/linalg/} unless they start with \texttt{wells/},
+\texttt{tests/} or \texttt{CMake}).  Total: $+1830$, $-233$.}
+\end{longtable}
+}
+
+% ===================================================================
+\section{Explicit Instantiation and Registration}
+\label{sec:instantiations}
+% ===================================================================
+
+\subsubsection*{CPU (\texttt{system/SystemPreconditioner.cpp}, unchanged).}
+The upstream macros still instantiate
+\texttt{SystemPreconditioner<T, SeqResOperator<T>>} and, with MPI,
+\texttt{SystemPreconditioner<T, ParResOperator<T>, ParResComm>}; the
+\texttt{Backend} parameter takes its default.  This file also instantiates
+the CPU well \texttt{FlexibleSolver}, which the GPU backend reuses.
+
+\subsubsection*{GPU (\texttt{gpuistl/GpuSystemPreconditioner.cpp}).}
+
+\begin{lstlisting}
+template class Opm::SystemPreconditioner<double,
+    Opm::gpuistl::GpuSystemBackend<double>::ResOperator,
+    Dune::Amg::SequentialInformation,
+    Opm::gpuistl::GpuSystemBackend<double>>;
+\end{lstlisting}
+(and \texttt{float} with \texttt{FLOW\_INSTANTIATE\_FLOAT}).  The same file
+defines \texttt{StandardPreconditioners<GpuSystemSeqOp<T>, \ldots>::add()},
+which registers \texttt{system\_cpr} for the GPU system operator.  It is
+added with \texttt{ADD\_CUDA\_OR\_HIP\_FILE}, so HIP builds compile the
+hipified copy.
+
+\subsubsection*{Outer solver and factory.}
+\texttt{Dune::FlexibleSolver<GpuSystemSeqOp<T>>} and
+\texttt{Preconditioner\-Factory<GpuSystemSeqOp<T>, CommSeq>} are
+instantiated in the existing GPU translation units
+\texttt{FlexibleSolver\_gpu\_instantiate.cpp} and
+\texttt{PreconditionerFactory\_gpu\_instantiate.cpp}.  The generic
+\texttt{is\_gpu\_operator} test looks for a \texttt{GpuVector} domain, so
+\texttt{GpuSystemPreconditionerFactory.hpp} specialises it for
+\texttt{GpuSystemSeqOp}.
+
+% ===================================================================
+\section{Testing}
+\label{sec:testing}
+% ===================================================================
+
+\subsection{Unit tests}
+
+\texttt{test\_GpuSystemTypes} has five cases:
+\begin{itemize}
+  \item \texttt{NonSquareScalarMatrix}, \texttt{NonSquareScalarMatrixUpdate}:
+        scalar CSR expansion of non-square block matrices, products, and
+        value updates.
+  \item \texttt{SystemMatrixApply}: \texttt{SystemMatrix} over GPU blocks
+        against \texttt{SystemMatrix} over CPU blocks.
+  \item \texttt{SystemVectorWithoutWells}, \texttt{SystemMatrixWithoutWells}:
+        the empty well part.
+\end{itemize}
+\texttt{test\_GpuSystemTypes}, \texttt{test\_setuppropertytree},
+\texttt{test\_WellMatrixMerger} and \texttt{test\_SystemCprwPressureStage}
+pass on a HIP build (ROCm 7.1.1, gfx1100).  The CUDA build was not tested.
+
+\subsection{Simulation runs}
+
+CPU and GPU runs used the same JSON file, so both run the same algorithm:
+a DILU reservoir smoother and a CPR reservoir solver whose coarse solve is
+either ILU0 or Hypre BoomerAMG with the same options on both backends.
+Hypre runs used a Hypre build patched for wave32 and built without
+unified memory (see \texttt{gpu\_hypre\_wave32\_unified\_memory.tex}).
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{p{4.6cm}cccc}
+\toprule
+\textbf{Case} & \textbf{Coarse} & \textbf{Newton} & \textbf{Linear} & \textbf{Lin.\ solve} \\
+ & & CPU / GPU & CPU / GPU & CPU / GPU \\
+\midrule
+SPE1CASE1                & ILU0  & 368 / 366   & 1543 / 1554   & \\
+SPE1CASE2\_NOWELLS       & ILU0  & 16 / 16     & 33 / 33       & \\
+SPE1CASE1, wells shut in year 2 & ILU0 & 132 / 130 & 462 / 466 & \\
+NORNE\_ATW2013           & ILU0  & 2092 / 2104 & 19701 / 19885 & 564 s / 326 s \\
+\midrule
+SPE1CASE1                & Hypre & 330 / 326   & 533 / 529     & \\
+SPE1CASE2\_NOWELLS       & Hypre & 16 / 16     & 11 / 12       & \\
+SPE1CASE1, wells shut in year 2 & Hypre & 118 / 114 & 156 / 152 & \\
+NORNE\_ATW2013           & Hypre & 1480 / 1468 & 3684 / 3604   & 198 s / 165 s \\
+\bottomrule
+\end{tabular}
+\caption{Same JSON on CPU and GPU, UMFPACK well solver.  With
+\texttt{loopsolver}+ILU0 (10 iterations) as the well solver the counts are
+within a few percent; Norne linear solve 585/326~s (ILU0) and 204/168~s
+(Hypre).}
+\end{table}
+
+Iteration counts agree between the backends within about 1\,\%, which is
+what floating-point differences in the parallel GPU kernels give.  On the
+three SPE1 cases the GPU is slower, as expected for 300 cells.
+
+The built-in configuration (no JSON file) uses different algorithms on
+the two backends (Section~\ref{sec:choices}), so its times are not a
+like-for-like comparison: NORNE\_ATW2013 takes 1469/1472 Newton and
+4242/3991 linear iterations, with a linear solve time of 111~s on the CPU
+(Dune AMG) and 138~s on the GPU (Hypre).
+
+% ===================================================================
+\section{Deviations from the Porting Guide}
+\label{sec:deviations}
+% ===================================================================
+
+\begin{enumerate}
+  \item \textbf{Traits parameter instead of \texttt{Storage}.}
+    The class does not own the data arrays that the storage parameter
+    replaces; what differs is types and sub-solver construction.
+
+  \item \textbf{No \texttt{copy\_to\_gpu}/\texttt{make\_view}.}
+    The preconditioner is never copied to the device or used in a kernel.
+    It lives on the host and drives device sub-solvers.  The matrices are
+    uploaded by \texttt{ISTLSolverGPUSystem}, with the existing
+    \texttt{GpuSparseMatrixWrapper::fromMatrix} and the new scalar CSR
+    helpers.
+
+  \item \textbf{\texttt{OPM\_HOST\_DEVICE} only where the compiler needs it.}
+    The new classes run on the host.  The single annotation added
+    (\texttt{GroupStateHelper::wellState()}) is a compile fix for hipcc as
+    the C++ compiler, not a port of that class.
+
+  \item \textbf{Test is a \texttt{.cpp} file.}
+    It calls GPU library code (cuSPARSE/hipSPARSE products, copies) but
+    launches no kernels of its own.
+
+  \item \textbf{No \texttt{gpuistl\_if\_available.hpp}.}
+    All new GPU files are in \texttt{gpuistl/} and are only compiled in GPU
+    builds through \texttt{ADD\_CUDA\_OR\_HIP\_FILE}, like
+    \texttt{ISTLSolverGPUISTL}.  The one include from shared code,
+    in \texttt{ISTLSolverRuntimeOptionProxy.hpp}, follows the existing
+    \texttt{USE\_HIP}/\texttt{HAVE\_CUDA} pattern there.
+\end{enumerate}
+
+% ===================================================================
+\section{Limitations and Next Steps}
+\label{sec:limitations}
+% ===================================================================
+
+\begin{itemize}
+  \item \textbf{CPRW pressure stage} (\texttt{add\_wells},
+        \texttt{system\_cprw}) throws on the GPU.  It would need
+        \texttt{SystemCprwPressureStage} on device matrices.
+  \item \textbf{MPI} runs are rejected.  The CPU parallel path and the GPU
+        \texttt{GpuOwnerOverlapCopy} exist, but the well blocks are not
+        distributed on the GPU path.
+  \item \textbf{\texttt{flexgmres}} is not available for GPU operators; use
+        \texttt{bicgstab} or \texttt{gmres}.
+  \item \textbf{CUDA} has not been built or run.
+  \item \textbf{Hypre on RDNA GPUs} needs a wave32 build without unified
+        memory; this is a Hypre build issue, not part of the PR.
+  \item \textbf{AMG setup reuse}: \texttt{HyprePreconditioner::update()}
+        rebuilds the BoomerAMG hierarchy at every linearization, on both
+        backends.  A setup frequency, as \texttt{AmgxPreconditioner} has,
+        would be a separate change.
+\end{itemize}
+
+% ===================================================================
+\section{Conclusion}
+% ===================================================================
+
+The GPU \texttt{system\_cpr} backend reuses the CPU algorithm and the CPU
+system matrix.  Two trailing traits parameters with CPU defaults carry all
+backend differences, so the CPU instantiations and their callers are
+unchanged, and the refactoring can be reviewed as its own commit.  The GPU
+code adds only what has no CPU counterpart: a system vector that can hold
+device vectors, scalar CSR storage for the non-square and possibly empty
+well blocks, the upload logic, and the registration.  The well sub-solve
+stays on the CPU.  CPU and GPU runs of the same configuration give
+matching iteration counts on all validation cases.
+
+\end{document}

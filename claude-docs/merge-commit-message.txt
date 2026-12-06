@@ -1,0 +1,18 @@
+Merge gpu_solver_system into linear_solver_system
+
+Merges the GPU system solver implementation into the refined CPU branch.
+
+CPU path: keeps structure caching (WellMatrixMerger with hasSameStructure/
+updateValues), preconditioner2inverseoperator for sub-solvers,
+updateForChangedWellStructure, and WellMatrixMerger tests.
+
+GPU path: adds gpusystem/ directory with ISTLSolverGPUSystem,
+GpuSystemPreconditioner, GpuSystemTypes, and GpuSystemPreconditionerFactory.
+GPU solver uses SimpleWellMatrixMerger (renamed from the GPU branch's
+WellMatrixMerger to avoid collision with the CPU version).
+
+Shared changes: well model interface now passes residuals via addBCDMatrix,
+skipLocalInverse support, updateWellStateFromSystemSolution for both
+StandardWell and MultisegmentWell, SimulatorReport stage timing,
+setupGpuSystemCPR config, and GPU/CPU backend dispatch in
+ISTLSolverRuntimeOptionProxy.

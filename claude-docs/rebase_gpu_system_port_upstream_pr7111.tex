@@ -1,0 +1,639 @@
+% rebase_gpu_system_port_upstream_pr7111.tex
+% Documents the rebase of gpu_system_port onto upstream/master after
+% PR #7111 ("Linear solver for the full (reservoir, well) system") was merged.
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tocloft}
+\usepackage{titlesec}
+
+% -------------------------------------------------------------------
+% Code listing style
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{red!60!black},
+  breaklines=true,
+  columns=flexible,
+  showstringspaces=false,
+  tabsize=4,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+}
+
+\lstdefinestyle{bash}{
+  language=bash,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  breaklines=true,
+  columns=flexible,
+  showstringspaces=false,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+}
+
+\lstset{style=cpp}
+
+% -------------------------------------------------------------------
+% Formatting
+% -------------------------------------------------------------------
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{1em}{}
+\titleformat{\subsubsection}{\normalsize\itshape}{\thesubsubsection}{1em}{}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+  citecolor=blue!60!black,
+}
+
+% ===================================================================
+\title{Rebase of \texttt{gpu\_system\_port} onto Upstream PR~\#7111\\[4pt]
+       \large OPM-Simulators --- GPU System Solver Branch}
+\author{Research Log}
+\date{June 25--26, 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Context}
+
+The \texttt{gpu\_system\_port} branch implements a GPU port of the coupled
+reservoir--well system solver (SYSTEM\_CPR preconditioner) for OPM Flow.
+The branch was originally based on \texttt{origin/master} (hnil's fork)
+and contained 17~commits from three contributors:
+
+\begin{itemize}
+  \item \textbf{hnil} (7 commits) --- original system solver foundation
+        (well matrix collection, merged B/C/D matrices, \texttt{ISTLSolverSystem},
+        \texttt{SystemPreconditioner}, \texttt{WellMatrixMerger}).
+  \item \textbf{Jakob Torben} (5 commits) --- refactoring for templated scalar
+        types, \texttt{SystemMatrix} view, well-solution propagation, integration
+        into the linear solver infrastructure.
+  \item \textbf{Vomartins} (5 commits) --- GPU port: \texttt{GpuSystemTypes},
+        \texttt{GpuSystemPreconditioner}, \texttt{ISTLSolverGPUSystem}, Backend
+        traits unification (\texttt{CpuSystemBackend}/\texttt{GpuSystemBackend}),
+        Hypre/HIP configuration.
+\end{itemize}
+
+On June~25, 2026, upstream PR~\#7111
+(\textit{``Linear solver for the full (reservoir, well) system''} by
+ElyesAhmed, commit \texttt{e48ea4a22}) was merged into
+\texttt{upstream/master}.  This PR contains a cleaned-up version of the
+base system solver code (hnil + Jakob), making the first 12~commits of
+\texttt{gpu\_system\_port} redundant.
+
+% ===================================================================
+\section{Rebase Strategy}
+
+\subsection{Approach: Cherry-Pick onto \texttt{upstream/master}}
+
+A direct \texttt{git rebase --onto upstream/master} was attempted first but
+produced 12 consecutive conflicts from the redundant base commits, each
+requiring \texttt{git rebase --skip}.  This was abandoned in favour of a
+cleaner cherry-pick approach:
+
+\begin{lstlisting}[style=bash]
+# Create the new branch from upstream/master
+git checkout -b gpu_system_port_v2 upstream/master
+
+# Cherry-pick only the GPU-specific commits (5 total)
+git cherry-pick 63a050f9b   # System Solver on GPU first implementation
+git cherry-pick 60c54ea02   # Files modification for SystemSolver GPU
+git cherry-pick 339529fcb   # rebase changes (Jakob -- GPU-specific)
+git cherry-pick ff1eef0e2   # Unify CPU/GPU system_cpr via Backend traits
+git cherry-pick e6bd7101f   # Trying to config Hypre/Hip
+\end{lstlisting}
+
+A backup of the original branch was preserved as
+\texttt{gpu\_system\_port\_backup}.
+
+\subsection{Commits Dropped (Now in Upstream)}
+
+The following 12 commits were dropped because their content is subsumed
+by PR~\#7111:
+
+\begin{center}
+\small
+\begin{tabular}{llp{7.5cm}}
+\toprule
+\textbf{Hash} & \textbf{Author} & \textbf{Message} \\
+\midrule
+\texttt{3b216f350} & hnil & changes for full linear solve on full system \\
+\texttt{e2e43c9c7} & hnil & fixed merge error and removed wrong traits overload \\
+\texttt{fd64fd4c0} & hnil & Compiling, running version of global linear solve \\
+\texttt{74468112a} & hnil & fixed row size of c matrix \\
+\texttt{51ac38007} & hnil & added specialization for multitype block vector \\
+\texttt{88b503bd8} & hnil & fixed error \\
+\texttt{dff7fad5c} & hnil & selfcontaining version for system solve \\
+\texttt{e4a20c14b} & Jakob & Clean up and optimise system solver implementation \\
+\texttt{0ba289d38} & Jakob & Integrate system solver into linear solver infra \\
+\texttt{081534f01} & Jakob & Propagate well solutions from system solver \\
+\texttt{acbbc362b} & Jakob & Add SystemMatrix view to avoid copies \\
+\texttt{ac64b2254} & Jakob & Refactor system solver for templated scalar types \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ===================================================================
+\section{Cherry-Pick Conflict Resolutions}
+
+\subsection{Commit \texttt{60c54ea02} --- Files Modification for SystemSolver GPU}
+
+This commit had 9 conflicting files.  The resolution strategy for each:
+
+\begin{longtable}{p{5.5cm}p{9cm}}
+\toprule
+\textbf{File} & \textbf{Resolution} \\
+\midrule
+\texttt{tpfalinearizer.hh}
+  & Took GPU side: adds \texttt{FullDomain}, \texttt{NeighborInfoStruct},
+    and GPU helper functions.  HEAD had nothing to keep. \\
+\midrule
+\texttt{NonlinearSystem\-BlackOilReservoir\_impl.hpp} (2 conflicts)
+  & Merged both sides.  Kept upstream's class name
+    (\texttt{NonlinearSystemBlackOilReservoir}, renamed from
+    \texttt{BlackoilModel}) and added GPU's \texttt{report\_ptr}
+    parameter to \texttt{solveJacobianSystem}. \\
+\midrule
+\texttt{FlexibleSolver\_impl.hpp}
+  & Took HEAD (upstream): superset of incoming.  Adds GPU guard for
+    \texttt{flexgmres} and new \texttt{preconditioner2inverseoperator}
+    solver type. \\
+\midrule
+\texttt{ISTLSolverGpuBridge.hpp}
+  & Took GPU side: \texttt{solve()} signature needs
+    \texttt{report\_ptr} parameter (already used in function body). \\
+\midrule
+\texttt{ISTLSolverRuntime\-OptionProxy.hpp}
+  & Took GPU side: removed the CPU-only guard for \texttt{system\_cpr}
+    since the GPU path is now valid. \\
+\midrule
+\texttt{setupPropertyTree.cpp}
+  & Merged both: kept upstream's \texttt{validateSystemCPRTree()} and
+    \texttt{checkSystemCPRMatrixAddWell()}, added GPU's
+    \texttt{setupGpuSystemCPR()}. \\
+\midrule
+\texttt{setupPropertyTree.hpp}
+  & Merged both: kept all three function declarations. \\
+\midrule
+\texttt{ISTLSolverSystem.hpp}
+  & Merged both: kept upstream's \texttt{numWell} from
+    \texttt{cachedWellStructure\_}, added GPU's \texttt{report\_ptr}
+    forwarding via \texttt{dynamic\_cast}. \\
+\midrule
+\texttt{SystemPreconditioner.hpp}
+  & Careful merge: kept upstream's \texttt{B.mmv(dresSol\_, wRes\_)}
+    (correct per block-matrix layout) and added GPU's timing code.
+    See Section~\ref{sec:bmv}. \\
+\bottomrule
+\end{longtable}
+
+\subsubsection{\texttt{B.mmv} vs \texttt{C.mmv} in Stage~2}
+\label{sec:bmv}
+
+The conflict at Stage~2 of the preconditioner \texttt{apply()} method
+involved a substantive algorithmic difference:
+
+\begin{itemize}
+  \item \textbf{HEAD (upstream):} \lstinline|B.mmv(dresSol_, wRes_)|
+        $\Rightarrow$ \texttt{wRes\_ -= B * dresSol\_}
+  \item \textbf{GPU side:} \lstinline|C.mmv(dresSol_, wRes_)|
+        $\Rightarrow$ \texttt{wRes\_ -= C * dresSol\_}
+\end{itemize}
+
+Given the matrix layout:
+\[
+  S = \begin{bmatrix} A & C \\ B & D \end{bmatrix},
+  \quad
+  \begin{aligned}
+    A &= S[\_0][\_0] \text{ (reservoir--reservoir)}, \\
+    C &= S[\_0][\_1] \text{ (reservoir--well)}, \\
+    B &= S[\_1][\_0] \text{ (well--reservoir)}, \\
+    D &= S[\_1][\_1] \text{ (well--well)}.
+  \end{aligned}
+\]
+
+After the reservoir smoother produces \texttt{dresSol\_} (a reservoir
+vector), updating the \emph{well} residual \texttt{wRes\_} requires the
+well$\leftarrow$reservoir coupling $B = S[\_1][\_0]$.  The upstream's
+\lstinline|B.mmv| is dimensionally and semantically correct.  The GPU
+side's use of $C$ (reservoir$\leftarrow$well) was a bug.
+
+\textbf{Resolution:} kept \texttt{B.mmv()} from upstream, added GPU's
+\texttt{stage\_timer}/\texttt{report\_ptr\_} timing lines.
+
+\subsection{Commit \texttt{339529fcb} --- Rebase Changes (Jakob)}
+
+Two conflicts, both adding the \texttt{WellSolutionView} struct and
+\texttt{getWellSolution()} method:
+
+\begin{itemize}
+  \item \texttt{AbstractISTLSolver.hpp}: added \texttt{WellSolutionView}
+        struct and virtual \texttt{getWellSolution()} with default
+        \texttt{nullopt} return.
+  \item \texttt{ISTLSolverRuntimeOptionProxy.hpp}: added
+        \texttt{getWellSolution()} override forwarding to the inner solver.
+\end{itemize}
+
+\subsection{Commit \texttt{ff1eef0e2} --- Backend Traits Unification}
+
+Four conflicting files in the core system solver:
+
+\begin{itemize}
+  \item \texttt{ISTLSolverSystem.hpp}: updated \texttt{SysPrecSeq}
+        type alias to use
+        \texttt{SystemPreconditioner<CpuSystemBackend<...>{}>}.  Kept
+        upstream's GPL license header.
+  \item \texttt{SystemPreconditioner.cpp}: updated explicit instantiations
+        to use Backend-based template form.
+  \item \texttt{SystemPreconditioner.hpp}: took incoming Backend-based
+        template (\texttt{template <class Backend>}), \texttt{enable\_if\_t}
+        constructor SFINAE, move-semantics \texttt{WeightsCalc}.  Kept
+        upstream license header.
+  \item \texttt{SystemPreconditionerFactory.hpp}: updated factory
+        registrations to use \texttt{SystemPreconditioner<BackendT>}.
+\end{itemize}
+
+\subsection{Commit \texttt{e6bd7101f} --- Hypre/HIP Configuration}
+
+Single conflict in \texttt{HypreSetup.hpp}: HEAD side was empty, incoming
+added serial helper functions and configuration changes.  Took GPU side.
+
+% ===================================================================
+\section{Post-Rebase Compilation Fixes}
+
+After the cherry-picks, several compile errors remained due to API
+changes between the old branch base and upstream.
+
+\subsection{Dependency Update: opm-common and opm-grid}
+
+The initial CMake configuration failed with duplicate target names
+(\texttt{reservoir\_blackoil\_ecfv}, \texttt{tutorial1}, etc.) and
+a missing \texttt{opm\_add\_executable} command.  This was caused by
+\texttt{opm-common} being out of date relative to the new
+\texttt{opm-simulators} code.
+
+\textbf{Fix:} updated both \texttt{opm-common} and \texttt{opm-grid}
+to their respective \texttt{origin/master} heads and rebuilt.
+
+\subsection{Removed \texttt{Parameters::UseSystemSolver}}
+
+Upstream PR~\#7111 removed the \texttt{--use-system-solver} CLI
+parameter.  The system solver is now activated by detecting
+\texttt{system\_cpr} or \texttt{gpu\_system\_cpr} in the linear solver
+configuration string.
+
+\textbf{Files changed:}
+\begin{itemize}
+  \item \texttt{BlackoilModelParameters.cpp}: removed
+        \texttt{Register<UseSystemSolver>} call.
+  \item \texttt{ISTLSolverGPUISTL.hpp}: replaced
+        \texttt{Parameters::Get<UseSystemSolver>()} with detection from
+        the linear solver config and property tree.
+\end{itemize}
+
+\subsection{Removed Duplicate Structs from \texttt{tpfalinearizer.hh}}
+
+Upstream moved \texttt{FullDomain}, \texttt{NeighborInfoStruct}, and
+their GPU \texttt{copy\_to\_gpu} helpers into a dedicated file
+(\texttt{tpfalinearizerstructs.hh}), which \texttt{tpfalinearizer.hh}
+already includes.  Our cherry-pick had added duplicate definitions at
+file scope.
+
+\textbf{Fix:} removed the 84-line block of duplicate struct/function
+definitions from \texttt{tpfalinearizer.hh}.
+
+\subsection{Added T-Suffixed Type Aliases to \texttt{SystemTypes.hpp}}
+
+The Backend traits code uses \texttt{T}-suffixed aliases
+(\texttt{RRMatrixT<Scalar>}, \texttt{WWMatrixT<Scalar>},
+\texttt{WellVectorT<Scalar>}, etc.) for template-parameter naming
+uniformity.  These did not exist in upstream's \texttt{SystemTypes.hpp}.
+
+\textbf{Fix:} added alias declarations at the bottom of
+\texttt{SystemTypes.hpp} (after \texttt{SystemMatrix} class definition
+to avoid forward-reference issues):
+
+\begin{lstlisting}
+template<typename Scalar> using RRMatrixT     = RRMatrix<Scalar>;
+template<typename Scalar> using RWMatrixT     = RWMatrix<Scalar>;
+template<typename Scalar> using WRMatrixT     = WRMatrix<Scalar>;
+template<typename Scalar> using WWMatrixT     = WWMatrix<Scalar>;
+template<typename Scalar> using ResVectorT    = ResVector<Scalar>;
+template<typename Scalar> using WellVectorT   = WellVector<Scalar>;
+template<typename Scalar> using SystemVectorT = SystemVector<Scalar>;
+template<typename Scalar> using SystemMatrixT = SystemMatrix<Scalar>;
+\end{lstlisting}
+
+Similarly, added \texttt{SeqResOperatorT} and \texttt{ParResOperatorT}
+aliases in \texttt{SystemPreconditioner.hpp}.
+
+\subsection{Fixed \texttt{SystemMatrix::getRR/getRW/getWR/getWW}}
+
+The \texttt{SystemMatrix} class's accessor methods were using
+\texttt{T}-suffixed aliases (\texttt{RRMatrixT<Scalar>}) before they
+were defined (the aliases appear after the class).
+
+\textbf{Fix:} changed the method return types to use the non-suffixed
+names (\texttt{RRMatrix<Scalar>}, etc.), which are available at
+that point in the file.
+
+\subsection{Added \texttt{SystemTypes.hpp} Include to \texttt{AbstractISTLSolver.hpp}}
+
+The \texttt{WellSolutionView} struct references
+\texttt{WellVectorT<Scalar>}, which requires types from
+\texttt{SystemTypes.hpp}.
+
+\textbf{Fix:} added
+\texttt{\#include <opm/simulators/linalg/system/SystemTypes.hpp>}.
+
+\subsection{Updated \texttt{WellMatrixMerger} API in \texttt{ISTLSolverGPUSystem.hpp}}
+\label{sec:wellmerger}
+
+The upstream completely refactored the \texttt{WellMatrixMerger} API:
+
+\begin{center}
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Old API (our branch)} & \textbf{New API (upstream)} \\
+\midrule
+\texttt{WellMatrixMerger(nResDofs)} & \texttt{WellMatrixMerger(nRes, bMats, cMats, dMats, wcells)} \\
+\texttt{merger.addWell(b, c, d, ...)} & (removed --- all data passed to constructor) \\
+\texttt{merger.finalize()} & (removed) \\
+\texttt{merger.getMergedB/C/D()} & \texttt{merger.buildMatrices(B, C, D)} \\
+(no equivalent) & \texttt{merger.updateValues(B, C, D)} \\
+\texttt{merger.getMergedWellResidual()} & (removed --- well RHS is zero) \\
+\texttt{merger.getWellDofOffsets()} & (removed --- compute manually) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Fix:} rewrote the matrix collection and merge logic in
+\texttt{ISTLSolverGPUSystem::prepareSystemSolver()} to:
+\begin{enumerate}
+  \item Pre-collect all B/C/D matrices via
+        \texttt{addBCDMatrix()} (4~args, no \texttt{well\_residuals}).
+  \item Construct the merger with all data at once.
+  \item Use \texttt{hasSameStructure()} / \texttt{buildStructure()} /
+        \texttt{buildMatrices()} / \texttt{updateValues()} for
+        incremental updates.
+  \item Compute \texttt{wellDofOffsets\_} manually from the per-well
+        D-matrix dimensions.
+  \item Set well RHS to zero (matching the CPU solver) instead of
+        uploading a merged well residual.
+\end{enumerate}
+
+Added member variables \texttt{wellBMatrices\_},
+\texttt{wellCMatrices\_}, \texttt{wellDMatrices\_},
+\texttt{wellCells\_}, and \texttt{cachedWellStructure\_}.
+Removed \texttt{mergedWellResidual\_} and \texttt{cachedWellDofs\_}.
+
+\subsection{Simplified \texttt{refreshSystemSolverForChangedWellStructure}}
+
+The method in \texttt{ISTLSolverSystem.hpp} attempted to call
+\texttt{updateForChangedWellStructure()} on the preconditioner via
+\texttt{dynamic\_cast}.  This method was never implemented in
+\texttt{SystemPreconditioner} --- the cast would always succeed but the
+call would fail to compile.
+
+\textbf{Fix:} simplified to always call \texttt{createSystemSolver(prm)},
+which is the correct fallback (full rebuild).
+
+\subsection{Fixed Duplicate \texttt{FlexibleSolver} Explicit Instantiation}
+
+Both \texttt{SystemPreconditioner.cpp} and
+\texttt{GpuSystemPreconditioner.cpp} explicitly instantiated:
+\begin{lstlisting}
+template class Dune::FlexibleSolver<
+    Dune::MatrixAdapter<WWMatrix<T>, WellVector<T>, WellVector<T>>>;
+\end{lstlisting}
+(The GPU file used the \texttt{T}-suffixed aliases, which resolve to
+identical types.)
+
+\textbf{Fix:} removed the duplicate instantiation from
+\texttt{GpuSystemPreconditioner.cpp}.
+
+\subsection{Removed Incorrect \texttt{SystemParOpT} Alias}
+
+Our code had defined:
+\begin{lstlisting}
+template<typename Scalar>
+using SystemParOpT = Dune::MatrixAdapter<SystemMatrix<Scalar>,
+                         SystemVector<Scalar>, SystemVector<Scalar>>;
+\end{lstlisting}
+This is identical to the upstream's \texttt{SystemSeqOp} (sequential
+operator), \emph{not} the parallel operator.  The upstream's
+\texttt{SystemParOp} is
+\texttt{Dune::OverlappingSchwarzOperator<...>}.
+The duplicate alias caused a duplicate explicit instantiation error.
+
+\textbf{Fix:} removed \texttt{SystemParOpT} from
+\texttt{SystemPreconditioner.hpp} and updated
+\texttt{SystemPreconditioner.cpp} to use the correct
+\texttt{SystemParOp<T>} alias from
+\texttt{SystemPreconditionerFactory.hpp}.
+
+% ===================================================================
+\section{Runtime and Configuration Fixes}
+
+After the compilation fixes, several runtime and build configuration
+issues were discovered during simulation testing.
+
+\subsection{Unified \texttt{system\_cpr} Preconditioner Name}
+\label{sec:unified-name}
+
+The GPU branch originally used a distinct preconditioner type name
+\texttt{gpu\_system\_cpr} in JSON configurations and the
+\texttt{PreconditionerFactory}.  This caused a routing issue: when
+\texttt{ISTLSolverRuntimeOptionProxy} detected the preconditioner type
+in the JSON file, it only checked for \texttt{"system\_cpr"}, missing
+\texttt{"gpu\_system\_cpr"} entirely.  The solver fell through to the
+standard \texttt{ISTLSolverGPUISTL} path, which does not have
+\texttt{gpu\_system\_cpr} registered, producing the error:
+
+\begin{lstlisting}[style=bash]
+Preconditioner type gpu_system_cpr is not registered in the factory.
+\end{lstlisting}
+
+\textbf{Design decision:} since the GPU system solver is the same
+algorithm as the CPU system solver, just running on a different device,
+both paths now use \texttt{"system\_cpr"} as the preconditioner type.
+The \texttt{--linear-solver-accelerator} flag (\texttt{cpu} or
+\texttt{gpu}) determines which backend is used.
+
+\textbf{Files changed:}
+\begin{itemize}
+  \item \texttt{GpuSystemPreconditionerFactory.hpp}: registered
+        preconditioner as \texttt{"system\_cpr"} (was
+        \texttt{"gpu\_system\_cpr"}).
+  \item \texttt{setupPropertyTree.cpp}: changed the default GPU system
+        config to emit \texttt{"system\_cpr"} as the preconditioner
+        type; updated error message listing valid solver names.
+\end{itemize}
+
+The routing in \texttt{ISTLSolverRuntimeOptionProxy} was already
+correct: it checks for \texttt{"system\_cpr"}, then inspects
+\texttt{linearSolverAcceleratorTypeFromCLI()} to choose between
+\texttt{ISTLSolverSystem} (CPU) and
+\texttt{ISTLSolverGPUSystem} (GPU).
+
+\subsection{HYPRE Not Found by CMake}
+\label{sec:hypre-cmake}
+
+With \texttt{HAVE\_HYPRE} undefined, the \texttt{hypre} preconditioner
+was never registered in the \texttt{PreconditionerFactory}, causing a
+runtime error when using the CPU system solver with Hypre as the AMG
+coarse solver:
+
+\begin{lstlisting}[style=bash]
+Preconditioner type hypre is not registered in the factory.
+\end{lstlisting}
+
+\textbf{Root cause:} the \texttt{FindHYPRE.cmake} module (in
+\texttt{opm-common}) begins with \texttt{find\_package(HYPRE CONFIG
+QUIET)}.  When no \texttt{HYPREConfig.cmake} file exists (typical for
+manual Hypre builds), this config-mode search \emph{overwrites} the
+user-supplied \texttt{-DHYPRE\_DIR=/opt/hypre} cache variable with
+\texttt{HYPRE\_DIR-NOTFOUND}.  The subsequent fallback calls to
+\texttt{find\_path()} and \texttt{find\_library()} use
+\texttt{\$\{HYPRE\_DIR\}} as a hint --- but it has already been
+clobbered.
+
+\textbf{Fix (two-pronged):}
+\begin{enumerate}
+  \item Added \texttt{-DHYPRE\_INCLUDE\_DIRS=/opt/hypre/include} and
+        \texttt{-DHYPRE\_LIBRARY=/opt/hypre/lib/libHYPRE.so} to
+        \texttt{build.sh} and \texttt{rebuild.sh}, bypassing the
+        broken find logic by providing pre-resolved cache values.
+  \item Added \texttt{/opt/hypre} to \texttt{CMAKE\_PREFIX\_PATH}
+        alongside \texttt{/opt/rocm}.
+  \item Patched \texttt{FindHYPRE.cmake} to save the user hint before
+        \texttt{find\_package(CONFIG)} clobbers it:
+\begin{lstlisting}
+set(_HYPRE_DIR_HINT "${HYPRE_DIR}")
+find_package(HYPRE CONFIG QUIET)
+if(NOT TARGET HYPRE::HYPRE)
+  set(HYPRE_DIR "${_HYPRE_DIR_HINT}" CACHE PATH
+      "Root directory of HYPRE installation" FORCE)
+\end{lstlisting}
+\end{enumerate}
+
+\subsection{Namespace Errors in \texttt{gpuistl/hypreinterface/HypreSetup.hpp}}
+\label{sec:hypre-namespace}
+
+Once HYPRE was found and \texttt{HAVE\_HYPRE} was defined, compilation
+failed with 15 errors in the HIP-converted copy of the GPU Hypre setup
+header.  The file lives in namespace \texttt{Opm::gpuistl::HypreInterface}
+but uses types (\texttt{ParallelInfo}, \texttt{SparsityPattern}) defined
+in \texttt{Opm::linalg::HypreInterface} (via
+\texttt{HypreDataStructures.hpp}).  These types were used unqualified
+throughout the header.  When HYPRE was disabled, the file was never
+included in compilation, masking the bug.
+
+\textbf{Fix:} added \texttt{using} declarations at the top of the
+namespace:
+\begin{lstlisting}
+namespace Opm::gpuistl::HypreInterface
+{
+  using linalg::HypreInterface::ParallelInfo;
+  using linalg::HypreInterface::SparsityPattern;
+  ...
+\end{lstlisting}
+
+\subsection{Missing \texttt{\#endif} in \texttt{gpuistl/hypreinterface/HypreSetup.hpp}}
+\label{sec:hypre-endif}
+
+The GPU-specific function implementations
+(\texttt{setupSparsityPatternFromGpuMatrix},
+\texttt{computeRowIndexesWithMappingGpu}) were guarded by
+\texttt{\#if HYPRE\_USING\_CUDA || HYPRE\_USING\_HIP} at line~546, but
+the matching \texttt{\#endif} was missing.  This caused the
+\texttt{\#ifndef} header guard at line~20 to be consumed by the
+unterminated conditional, producing an ``unterminated conditional
+directive'' error.
+
+\textbf{Fix:} added \texttt{\#endif // HYPRE\_USING\_CUDA ||
+HYPRE\_USING\_HIP} before the namespace closing brace.
+
+% ===================================================================
+\section{Final Branch State}
+
+The resulting \texttt{gpu\_system\_port\_v2} branch has 5 clean commits
+on top of \texttt{upstream/master}:
+
+\begin{enumerate}
+  \item \texttt{3df0733ac} --- System Solver on GPU first implementation
+  \item \texttt{58666bb11} --- Files modification for SystemSolver GPU
+  \item \texttt{3cae871e8} --- rebase changes (Jakob)
+  \item \texttt{d495ae236} --- Unify CPU and GPU system\_cpr via Backend traits
+  \item \texttt{6ef9223d8} --- Trying to config Hypre/Hip for better convergence
+\end{enumerate}
+
+Plus the post-rebase compilation and runtime fixes (unstaged at time
+of writing).
+
+\textbf{Build status:} \texttt{flow\_blackoil} compiles and links
+successfully with HIP/ROCm (hipcc, \texttt{gfx1100}) and HYPRE with
+HIP support (\texttt{/opt/hypre}).
+
+\textbf{Backup:} the original branch is preserved as
+\texttt{gpu\_system\_port\_backup}.
+
+% ===================================================================
+\section{Remaining Work}
+
+\begin{itemize}
+  \item \textbf{Runtime validation:} run SECTOR01\_MSW1 with both CPU
+        and GPU system solvers to verify correctness after the API
+        changes (especially the \texttt{WellMatrixMerger} rewrite and
+        the zero well RHS).
+  \item \textbf{Well residual verification:} confirm that setting the
+        well part of the system RHS to zero (matching the CPU path)
+        produces correct convergence.  The old code uploaded a
+        \texttt{mergedWellResidual\_} --- this may have been a bug in
+        the old API or an intentional difference.
+  \item \textbf{Update GPU JSON configs:} the benchmark JSON files
+        (\texttt{benchmark/properties/gpu\_systemsolver*.json}) still
+        use \texttt{"type": "gpu\_system\_cpr"} and need to be updated
+        to \texttt{"type": "system\_cpr"} (see
+        Section~\ref{sec:unified-name}).
+  \item \textbf{Commit the fixes:} the post-rebase compilation and
+        runtime fixes should be committed as a single ``rebase
+        adaptation'' commit on \texttt{gpu\_system\_port\_v2}.
+  \item \textbf{Benchmark comparison:} compare performance between the
+        old branch (backup) and the rebased branch to ensure no
+        regression.
+\end{itemize}
+
+\end{document}

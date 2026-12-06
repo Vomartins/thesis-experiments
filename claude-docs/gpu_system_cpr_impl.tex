@@ -1,0 +1,1315 @@
+% gpu_system_cpr_impl.tex
+% Implementation record for the GPU variant of the system_cpr preconditioner.
+% Companion to gpu_system_cpr_plan.tex (the original design plan).
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tocloft}
+\usepackage{titlesec}
+
+% -------------------------------------------------------------------
+% Code listing style
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+}
+\lstset{style=cpp}
+
+% -------------------------------------------------------------------
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+  citecolor=green!50!black,
+}
+
+% -------------------------------------------------------------------
+\title{GPU \texttt{system\_cpr} Preconditioner:\\
+       Implementation Record}
+\author{OPM System Solver --- \texttt{opm-syssolver}}
+\date{April 2026}
+% -------------------------------------------------------------------
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document records the actual implementation of the GPU variant of the
+\texttt{system\_cpr} preconditioner.  It is a companion to
+\texttt{gpu\_system\_cpr\_plan.tex}, which contains the original design plan.
+All nine files listed in the plan have been implemented.  The most significant
+deviation from the plan is the treatment of the non-square off-diagonal coupling
+blocks $B$ and $C$: rather than BSR-format \texttt{GpuSparseMatrixWrapper} (which
+requires square blocks), these are stored as scalar-CSR
+\texttt{GpuSparseMatrixGeneric} matrices using a new
+\texttt{makeNonSquareScalarGpuMatrix()} helper.  The CPU path (\texttt{--use-system-solver=true
+--linear-solver-accelerator=cpu}) has been built and tested.  The GPU path has been
+run on HIP hardware (AMD ROCm); three runtime bugs were discovered and fixed during
+the first execution (Section~\ref{sec:runtime-bugs}).
+HIP portability has been added: the \texttt{gpusystem/} headers use
+\texttt{\#if USE\_HIP} include guards (the same pattern as
+\texttt{ISTLSolverGPUISTL.hpp}), and the CMake blocks are extended to
+\texttt{CUDA\_FOUND OR CONVERT\_CUDA\_TO\_HIP}.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Implementation Status}
+% ===================================================================
+
+\subsection{Files implemented}
+
+All nine files from the plan are present.  Paths are relative to
+\texttt{opm-simulators/opm/simulators/}.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lll}
+\toprule
+\textbf{File} & \textbf{Action} & \textbf{Status} \\
+\midrule
+\texttt{linalg/gpusystem/GpuSystemTypes.hpp}           & New & Done \\
+\texttt{linalg/gpusystem/GpuSystemPreconditioner.hpp}  & New & Done \\
+\texttt{linalg/gpusystem/GpuSystemPreconditioner.cpp}  & New & Done \\
+\texttt{linalg/gpusystem/GpuSystemPreconditionerFactory.hpp} & New & Done \\
+\texttt{linalg/gpusystem/ISTLSolverGPUSystem.hpp}      & New & Done \\
+\midrule
+\texttt{linalg/ISTLSolverRuntimeOptionProxy.hpp}       & Modify & Done \\
+\texttt{linalg/gpuistl/ISTLSolverGPUISTL.hpp}          & Modify & Done \\
+\texttt{linalg/setupPropertyTree.hpp/.cpp}             & Modify & Done \\
+\texttt{linalg/StandardPreconditioners\_gpu\_serial.hpp} & Modify & Done \\
+\midrule
+\texttt{linalg/gpuistl/GpuSparseMatrixGeneric.hpp/.cpp} & Modify & Done \\
+\bottomrule
+\end{tabular}
+\caption{All files for the GPU \texttt{system\_cpr} variant.  The last row
+(\texttt{GpuSparseMatrixGeneric}) was not in the original plan; it was extended
+to support non-square matrices required by the $B$ and $C$ coupling blocks.}
+\end{table}
+
+\subsection{Test status}
+
+\begin{itemize}
+  \item \textbf{CPU path}: builds and runs correctly.  The existing CPU
+        \texttt{system\_cpr} benchmark suite (\texttt{run-system-variants.sh})
+        passes without regression.
+  \item \textbf{GPU path}: has been run on HIP hardware (AMD ROCm).  Three
+        runtime bugs were discovered and fixed during the first execution;
+        see Section~\ref{sec:runtime-bugs}.
+  \item \textbf{HIP portability}: confirmed working.  \texttt{\#if USE\_HIP}
+        include guards cover all \texttt{gpusystem/} headers; CMake blocks
+        extended to \texttt{CONVERT\_CUDA\_TO\_HIP}.  The runtime bugs in
+        Section~\ref{sec:runtime-bugs} were found and fixed during HIP execution.
+\end{itemize}
+
+% ===================================================================
+\section{Key Design Decision: Non-Square Coupling Blocks}
+\label{sec:nonSquare}
+% ===================================================================
+
+\subsection{Problem}
+
+The off-diagonal coupling blocks $B$ (well-to-reservoir, WR) and $C$
+(reservoir-to-well, RW) have \emph{non-square} local blocks: $B$ has
+$\mathtt{numWellDofs}\times\mathtt{numResDofs} = 4\times 3$ blocks; $C$ has
+$3\times 4$ blocks.
+
+The plan assumed these could be stored as
+\texttt{GpuSparseMatrixWrapper<Scalar>}, which wraps
+\texttt{gpuistl::GpuSparseMatrix} in BSR format.  BSR requires square blocks of
+identical row and column count.  Attempting to create a BSR descriptor for a
+$4\times 3$ block matrix is undefined behaviour in cuSPARSE and would silently
+produce wrong results (the constructor would use the row-count as block size,
+then access out-of-bounds column entries).
+
+\subsection{Solution: scalar CSR via \texttt{GpuSparseMatrixGeneric}}
+
+\texttt{GpuSparseMatrixGeneric} uses the cuSPARSE Generic API
+(\texttt{cusparseCreateCsr}), which supports non-square matrices.  However, the
+existing implementation stored only \texttt{m\_numberOfRows} and used it for
+both row and column counts.
+
+Two changes were made:
+
+\paragraph{Extension of \texttt{GpuSparseMatrixGeneric}.}
+A separate \texttt{m\_numberOfCols} member was added.  The main constructor
+accepts an optional \texttt{numberOfCols} argument (defaults to 0 meaning
+square).  The CSR descriptor, SpMV preprocessing buffer sizes, and vector size
+validations were updated to use \texttt{m\_numberOfCols} for the column
+dimension.  A new \texttt{M()} getter exposes the column count.
+
+\paragraph{\texttt{makeNonSquareScalarGpuMatrix<S, R, C>}.}
+A free function template (in \texttt{GpuSystemTypes.hpp}) that expands a
+\texttt{Dune::BCRSMatrix<FieldMatrix<S,R,C>>} into a flat scalar-CSR
+\texttt{GpuSparseMatrixGeneric<S>}:
+
+\begin{itemize}
+  \item Output matrix: $n_{\text{block-rows}} \cdot R$ scalar rows,
+        $n_{\text{block-cols}} \cdot C$ scalar columns.
+  \item Each block entry $(i, j)$ with value $M$ contributes $R$ scalar rows
+        (one per block-row $r$), each containing $C$ scalar entries
+        (one per block-column $c$) at column index $j \cdot C + c$.
+  \item Allocation: builds CPU-side \texttt{rowPtrs}, \texttt{colIndices},
+        \texttt{values} vectors, then constructs \texttt{GpuSparseMatrixGeneric}
+        via its raw-data constructor (synchronous host$\to$device copy).
+\end{itemize}
+
+\subsection{Consequence for \texttt{ISTLSolverGPUSystem}}
+
+Because \texttt{updateNonzeroValues} on a \texttt{GpuSparseMatrixGeneric}
+requires the \emph{same} sparsity pattern (same column count, same
+non-zero structure), and the well topology can change between Newton steps,
+$B$ and $C$ are \emph{always rebuilt} from scratch via
+\texttt{makeNonSquareScalarGpuMatrix} in every call to
+\texttt{prepareGpuSystemSolver()}.  The cost is negligible: the well matrices
+are small ($n_w \ll n_r$) and the function only does a CPU-side loop plus a
+single host-to-device memcpy.
+
+$D$ (square, $4\times 4$ blocks, wrapped in \texttt{GpuSparseMatrixWrapper})
+continues to use the incremental \texttt{updateNonzeroValues} path when the
+well-DOF count is unchanged.
+
+% ===================================================================
+\section{HIP Portability}
+\label{sec:hip}
+% ===================================================================
+
+\subsection{Background}
+
+The OPM GPU infrastructure supports both NVIDIA CUDA and AMD HIP via a
+hipification pipeline.  Files inside \texttt{linalg/gpuistl/} are processed by
+\texttt{hipify-perl} (via the \texttt{ADD\_CUDA\_OR\_HIP\_FILE} CMake macro),
+which rewrites CUDA API calls and include paths automatically, producing copies
+in \texttt{build/\ldots/gpuistl\_hip/}.
+
+The \texttt{gpusystem/} files are \emph{not} in \texttt{gpuistl/}, so the
+\texttt{ADD\_CUDA\_OR\_HIP\_FILE} macro does not apply to them.  They also contain
+no direct CUDA/HIP API calls --- only GPU-typed C++ using the \texttt{gpuistl/}
+abstractions.  Therefore:
+
+\begin{itemize}
+  \item No hipification of \texttt{gpusystem/} source files is needed.
+  \item Include paths that select between \texttt{gpuistl/} and
+        \texttt{gpuistl\_hip/} must be set by manual \texttt{\#if USE\_HIP}
+        guards, exactly as \texttt{ISTLSolverGPUISTL.hpp} does.
+  \item Both CUDA and HIP builds compile the \emph{same}
+        \texttt{gpusystem/GpuSystemPreconditioner.cpp} source file.
+\end{itemize}
+
+\subsection{Changes made}
+
+\paragraph{\texttt{GpuSystemTypes.hpp}.}
+Three includes guarded:
+\begin{lstlisting}
+#if USE_HIP
+#include <opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixWrapper.hpp>
+#include <opm/simulators/linalg/gpuistl_hip/GpuSparseMatrixGeneric.hpp>
+#include <opm/simulators/linalg/gpuistl_hip/GpuVector.hpp>
+#else
+#include <opm/simulators/linalg/gpuistl/GpuSparseMatrixWrapper.hpp>
+#include <opm/simulators/linalg/gpuistl/GpuSparseMatrixGeneric.hpp>
+#include <opm/simulators/linalg/gpuistl/GpuVector.hpp>
+#endif
+\end{lstlisting}
+
+\paragraph{\texttt{GpuSystemPreconditioner.hpp}.}
+One include guarded:
+\begin{lstlisting}
+#if USE_HIP
+#include <opm/simulators/linalg/gpuistl_hip/detail/FlexibleSolverWrapper.hpp>
+#else
+#include <opm/simulators/linalg/gpuistl/detail/FlexibleSolverWrapper.hpp>
+#endif
+\end{lstlisting}
+
+\paragraph{\texttt{GpuSystemPreconditionerFactory.hpp}.}
+One include guarded:
+\begin{lstlisting}
+#if USE_HIP
+#include <opm/simulators/linalg/gpuistl_hip/GpuVector.hpp>
+#else
+#include <opm/simulators/linalg/gpuistl/GpuVector.hpp>
+#endif
+\end{lstlisting}
+
+\paragraph{\texttt{ISTLSolverGPUSystem.hpp}.}  Already had \texttt{\#if USE\_HIP}
+guards for its own \texttt{GpuSparseMatrixWrapper} and \texttt{GpuVector}
+includes; no change needed.
+
+\paragraph{\texttt{ISTLSolverRuntimeOptionProxy.hpp}.}  Uses
+\texttt{\#if HAVE\_CUDA} to include the GPU system solver.  No change needed:
+\texttt{CMakeLists.txt} sets \texttt{HAVE\_CUDA=1} for \emph{both} CUDA and HIP
+builds (line~316: \texttt{set(HAVE\_CUDA 1) \# we still need this\ldots}).
+
+\paragraph{\texttt{CMakeLists\_files.cmake}.}  Both \texttt{gpusystem} blocks
+(source file and public headers) changed from \texttt{if(CUDA\_FOUND)} to
+\texttt{if(CUDA\_FOUND OR CONVERT\_CUDA\_TO\_HIP)}.
+
+% ===================================================================
+\section{C++ Correctness: Two Compile Bugs Fixed}
+\label{sec:bugs}
+% ===================================================================
+
+Two compile-time bugs were discovered and fixed after the HIP portability work.
+Both involve subtle C++ rules; this section documents each fix together with the
+language concept it exercises.
+
+% -------------------------------------------------------------------
+\subsection{UMFPACK instantiation via \texttt{is\_gpu\_operator} partial specialisation}
+\label{sec:umfpack-fix}
+% -------------------------------------------------------------------
+
+\paragraph{The error.}
+When \texttt{FlexibleSolver\_gpu\_instantiate.cpp} was compiled for the
+\texttt{GpuSystemSeqOpT<double>} type, the compiler produced:
+
+\begin{verbatim}
+umfpack.hh:214:51: error: no type named 'domain_type' in
+'Dune::Impl::UMFPackVectorChooser<Opm::gpusystem::GpuSystemMatrixT<double>>'
+\end{verbatim}
+
+\paragraph{Root cause: \texttt{if constexpr} and the \texttt{is\_gpu\_operator} trait.}
+\texttt{FlexibleSolver\_impl.hpp} line~248 contains:
+\begin{lstlisting}
+if constexpr (!Opm::is_gpu_operator_v<Operator> && ...)
+    // instantiate UMFPack branch
+\end{lstlisting}
+The \texttt{if constexpr} keyword (\textbf{C++17}) evaluates the condition at
+compile time; the discarded branch is still \emph{syntactically} checked but
+\emph{not} instantiated.  For the UMFPACK branch to be skipped, the condition must
+evaluate to \texttt{false}, which requires
+\texttt{is\_gpu\_operator\_v<Operator> == true}.
+
+The primary \texttt{is\_gpu\_operator<T>} template (in
+\texttt{is\_gpu\_operator.hpp}) defines:
+\begin{lstlisting}
+static constexpr bool value =
+    std::is_same_v<typename T::domain_type,
+                   Opm::gpuistl::GpuVector<typename T::field_type>>;
+\end{lstlisting}
+This is a \textbf{type trait} — a struct whose sole purpose is to carry a
+compile-time Boolean property of a type.  For
+\texttt{GpuSparseMatrixWrapper}-based operators, \texttt{domain\_type} is
+\texttt{GpuVector<T>}, so the trait returns \texttt{true} and UMFPACK is
+skipped.
+
+For \texttt{GpuSystemSeqOpT<Scalar>}, however,
+\texttt{domain\_type = GpuSystemVectorT<Scalar>} $\ne$
+\texttt{GpuVector<Scalar>}.  The trait therefore returned \texttt{false},
+the UMFPACK branch was instantiated, and \texttt{UMFPack<GpuSystemMatrixT>}
+— which has no \texttt{domain\_type} — caused a hard error.
+
+\paragraph{Fix: partial template specialisation.}
+The fix is a \textbf{partial class template specialisation} added to
+\texttt{GpuSystemPreconditionerFactory.hpp}:
+
+\begin{lstlisting}
+#include <opm/simulators/linalg/is_gpu_operator.hpp>
+
+namespace Opm {
+
+template<typename Scalar>
+struct is_gpu_operator<gpusystem::GpuSystemSeqOpT<Scalar>> {
+    static constexpr bool value = true;
+};
+
+} // namespace Opm
+\end{lstlisting}
+
+A \textbf{partial specialisation} matches any instantiation of
+\texttt{GpuSystemSeqOpT<Scalar>} for any \texttt{Scalar}, overriding the
+primary template.  It unconditionally sets \texttt{value = true}, opting the
+entire family of operators into the GPU code path.  The primary template is
+never consulted for these types, so the check on \texttt{domain\_type} is
+bypassed.
+
+\medskip
+\noindent
+\textbf{C++ concepts illustrated:}
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{\texttt{if constexpr} (C++17)} — compile-time branch selection;
+        discarded branch is parsed but not instantiated, preventing hard errors
+        on invalid types.
+  \item \textbf{Type traits} — \texttt{is\_gpu\_operator<T>} follows the standard
+        \texttt{std::integral\_constant} idiom: a struct with a \texttt{static
+        constexpr bool value} member encoding a property of \texttt{T}.
+  \item \textbf{Partial class template specialisation} — specialises a primary
+        template for a \emph{pattern} of type arguments (here,
+        \texttt{GpuSystemSeqOpT<Scalar>} for any \texttt{Scalar}), without
+        enumerating every concrete instantiation (which would require explicit
+        full specialisations for \texttt{double}, \texttt{float}, etc.).
+  \item \textbf{Specialisation lookup rules} — when the compiler encounters
+        \texttt{is\_gpu\_operator<GpuSystemSeqOpT<double>>}, it prefers the
+        partial specialisation over the primary template because the partial
+        specialisation is a better match.
+\end{itemize}
+
+% -------------------------------------------------------------------
+\subsection{ODR violation: missing \texttt{inline} in \texttt{tpfalinearizer.hh}}
+\label{sec:odr-fix}
+% -------------------------------------------------------------------
+
+\paragraph{The error.}
+The linker produced duplicate-symbol errors for two functions:
+
+\begin{verbatim}
+ld.lld: error: duplicate symbol:
+  Opm::copy_to_gpu(Opm::FullDomain<std::vector<int>>)
+>>> defined at flow_blackoil.cpp
+>>> defined at Main.cpp.o in archive libopmsimulators.a
+
+ld.lld: error: duplicate symbol:
+  Opm::make_view(Opm::FullDomain<Opm::gpuistl::GpuBuffer<int>>&)
+>>> defined at flow_blackoil.cpp
+>>> defined at ISTLSolver.cpp.o in archive libopmsimulators.a
+\end{verbatim}
+
+\paragraph{Root cause: the One Definition Rule (ODR).}
+In C++, the \textbf{One Definition Rule} states that a non-inline,
+non-template function with external linkage must be defined in exactly one
+translation unit.  If a function body appears in a header file and that header
+is included by multiple \texttt{.cpp} files, each translation unit emits its
+own \emph{strong} (\texttt{T}) symbol — visible in \texttt{nm} output — and
+the linker cannot merge them.
+
+The two functions were defined in \texttt{tpfalinearizer.hh}:
+
+\begin{lstlisting}[caption={Before fix --- ODR violation}]
+#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
+FullDomain<gpuistl::GpuBuffer<int>> copy_to_gpu(FullDomain<> d) { ... }
+FullDomain<gpuistl::GpuView<int>>   make_view(FullDomain<gpuistl::GpuBuffer<int>>& b) { ... }
+#endif
+\end{lstlisting}
+
+The preprocessor guard \texttt{\#if HAVE\_CUDA \&\& OPM\_IS\_COMPILING\_WITH\_GPU\_COMPILER}
+is true for all translation units in a HIP build (where the host compiler itself
+has HIP extensions enabled globally), not just for \texttt{.cu}/\texttt{.hip}
+files.  Therefore \texttt{flow\_blackoil.cpp}, \texttt{Main.cpp},
+\texttt{ISTLSolver.cpp}, and \texttt{SimulatorFullyImplicitBlackoil.cpp} all
+included the function bodies and each emitted a strong definition — four copies
+in total.
+
+\paragraph{Fix: \texttt{inline}.}
+\begin{lstlisting}[caption={After fix}]
+#if HAVE_CUDA && OPM_IS_COMPILING_WITH_GPU_COMPILER
+inline FullDomain<gpuistl::GpuBuffer<int>> copy_to_gpu(FullDomain<> d) { ... }
+inline FullDomain<gpuistl::GpuView<int>>   make_view(FullDomain<gpuistl::GpuBuffer<int>>& b) { ... }
+#endif
+\end{lstlisting}
+
+The \texttt{inline} specifier \emph{permits} multiple identical definitions of a
+function across translation units; the linker is required to pick exactly one and
+discard the rest (producing a weak \texttt{W} symbol in each object file).
+
+\medskip
+\noindent
+\textbf{C++ concepts illustrated:}
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{One Definition Rule (ODR)} — a non-inline function with external
+        linkage defined in a header is an ODR violation when that header is
+        included from more than one translation unit.
+  \item \textbf{\texttt{inline} in C++} — since C++98, \texttt{inline} primarily
+        means ``ODR exemption for functions defined in headers''; it does not
+        mandate inlining at call sites.  The compiler and linker together ensure
+        a single definition is retained.
+  \item \textbf{Strong vs.\ weak symbols} (ELF object file model) — a non-inline
+        definition emits a \texttt{T} (strong, global text) symbol.  An
+        \texttt{inline} definition emits a \texttt{W} (weak) symbol, which the
+        linker merges without error.  This can be inspected with \texttt{nm -C}.
+  \item \textbf{Macro scope in HIP builds} — \texttt{OPM\_IS\_COMPILING\_WITH\_GPU\_COMPILER}
+        is set for the entire compilation unit when the host compiler is running
+        in HIP-aware mode, unlike CUDA's \texttt{nvcc} which scopes this only to
+        the device-compilation pass.  This made a latent ODR violation, harmless
+        in CUDA builds (where only \texttt{.cu} files saw the definition), fatal
+        in HIP builds.
+\end{itemize}
+
+% -------------------------------------------------------------------
+\subsection{Missing explicit instantiation of \texttt{PreconditionerFactory}}
+\label{sec:precondfactory-fix}
+% -------------------------------------------------------------------
+
+\paragraph{The error.}
+After the UMFPACK and ODR fixes the build reached the link step but failed with:
+
+\begin{verbatim}
+ld.lld: error: undefined symbol:
+  Opm::PreconditionerFactory<
+    Dune::MatrixAdapter<GpuSystemMatrixT<double>,
+                        GpuSystemVectorT<double>,
+                        GpuSystemVectorT<double>>,
+    Dune::Amg::SequentialInformation>::create(...)
+>>> referenced by FlexibleSolver_gpu_instantiate.cpp
+\end{verbatim}
+
+\paragraph{Root cause: explicit-instantiation model of \texttt{PreconditionerFactory}.}
+\texttt{PreconditionerFactory} uses the \textbf{explicit-instantiation} idiom
+common in large C++ projects to keep compile times manageable:
+
+\begin{itemize}[leftmargin=2em]
+  \item The class template is declared in \texttt{PreconditionerFactory.hpp}.
+  \item Its method bodies are defined in
+        \texttt{PreconditionerFactory\_impl.hpp}, which is \emph{not}
+        included by the main header.  Without including the \texttt{\_impl}
+        header, the compiler cannot generate method definitions implicitly.
+  \item Concrete \texttt{template class} instantiations are collected in
+        dedicated \texttt{*\_instantiate.cpp} files, each of which includes
+        the \texttt{\_impl} header and emits the actual object code for a
+        specific set of type arguments.
+\end{itemize}
+
+When \texttt{FlexibleSolver<GpuSystemSeqOpT<double>>} was instantiated in
+\texttt{FlexibleSolver\_gpu\_instantiate.cpp}, it called
+\texttt{PreconditionerFactory<GpuSystemSeqOpT<double>, SequentialInformation>::create()}.
+That method had never been compiled anywhere --- no \texttt{*\_instantiate.cpp}
+file included \texttt{PreconditionerFactory\_impl.hpp} with
+\texttt{GpuSystemSeqOpT<double>} as the operator type.  The linker therefore
+could not find the symbol.
+
+\paragraph{Fix: add the instantiation to \texttt{PreconditionerFactory\_gpu\_instantiate.cpp}.}
+
+\begin{lstlisting}
+#include <opm/simulators/linalg/gpusystem/GpuSystemPreconditionerFactory.hpp>
+
+// GPU system (coupled reservoir+well) operator.
+template class ::Opm::PreconditionerFactory<
+    Opm::gpusystem::GpuSystemSeqOpT<double>, ::Opm::CommSeq>;
+
+#if FLOW_INSTANTIATE_FLOAT
+template class ::Opm::PreconditionerFactory<
+    Opm::gpusystem::GpuSystemSeqOpT<float>, ::Opm::CommSeq>;
+#endif
+\end{lstlisting}
+
+Including \texttt{GpuSystemPreconditionerFactory.hpp} serves a dual purpose:
+it brings \texttt{GpuSystemSeqOpT} into scope \emph{and} registers the
+\texttt{"gpu\_system\_cpr"} creator via the \texttt{StandardPreconditioners}
+full specialisation (whose \texttt{add()} is called by
+\texttt{PreconditionerFactory}'s static initialiser).
+
+\paragraph{Follow-on: implicit instantiation of \texttt{GpuSystemPreconditioner}.}
+
+Adding the \texttt{PreconditionerFactory} instantiation triggered a secondary
+undefined-symbol error:
+
+\begin{verbatim}
+undefined symbol: FlexibleSolverWrapper<GpuSparseMatrixWrapper<double>,
+  GpuVector<double>, Communication<int>>::FlexibleSolverWrapper(...)
+>>> referenced by PreconditionerFactory_gpu_instantiate.cpp
+\end{verbatim}
+
+The chain: \texttt{GpuSystemPreconditionerFactory.hpp}~$\to$
+\texttt{GpuSystemPreconditioner.hpp} makes \texttt{GpuSystemPreconditioner}
+a complete type visible in the GPU TU.  When the compiler processes
+\texttt{template class PreconditionerFactory<GpuSystemSeqOpT<double>>}, the
+\texttt{create()} method returns a
+\texttt{shared\_ptr<GpuSystemPreconditioner<double>>}, triggering \textbf{implicit
+instantiation} of \texttt{GpuSystemPreconditioner<double>}'s inline methods.
+Those methods call \texttt{FlexibleSolverWrapper} constructor/apply/update,
+which are declared (not defined) in \texttt{FlexibleSolverWrapper.hpp} and
+defined in \texttt{FlexibleSolverWrapper.cpp} (a separate CUDA/HIP TU).  The
+linker could not wire the reference across TUs in the same archive.
+
+The fix is \textbf{explicit instantiation suppression} via \texttt{extern
+template}:
+
+\begin{lstlisting}
+namespace Opm::gpusystem {
+    extern template class GpuSystemPreconditioner<double>;
+#if FLOW_INSTANTIATE_FLOAT
+    extern template class GpuSystemPreconditioner<float>;
+#endif
+}
+// placed before the PreconditionerFactory instantiation in
+// PreconditionerFactory_gpu_instantiate.cpp
+\end{lstlisting}
+
+With this declaration the GPU compiler emits only \emph{external references}
+to \texttt{GpuSystemPreconditioner<double>} methods rather than instantiating
+them inline.  Those references are satisfied by \texttt{GpuSystemPreconditioner.cpp.o}
+(plain C++), which carries the canonical \texttt{template class
+GpuSystemPreconditioner<double>} explicit instantiation.
+
+\medskip
+\noindent
+\textbf{C++ concepts illustrated:}
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{Explicit-instantiation model} (\texttt{template class} in a
+        \texttt{.cpp}) --- separates template declarations (header) from template
+        definitions (\texttt{\_impl.hpp}); every new operator type must be
+        explicitly registered.
+  \item \textbf{Implicit vs.\ explicit instantiation} --- without \texttt{extern
+        template}, the compiler instantiates a complete template specialisation
+        the moment it is first needed in a TU, regardless of whether a
+        canonical instantiation already exists elsewhere.
+  \item \textbf{\texttt{extern template} (instantiation suppression)} ---
+        tells the compiler ``do not instantiate this specialisation here; the
+        definition lives in another TU.''  Converts implicit-instantiation
+        definitions into external references, resolved at link time.  Requires
+        exactly one canonical \texttt{template class} (no \texttt{extern})
+        somewhere in the build.
+  \item \textbf{Undefined symbol vs.\ undefined behaviour} --- a missing
+        definition is a link-time error; the compiler generates call sites
+        without complaint.
+  \item \textbf{Side-effecting includes} ---
+        \texttt{GpuSystemPreconditionerFactory.hpp} is load-bearing for
+        factory registration even if no symbol from it is explicitly named.
+\end{itemize}
+
+% -------------------------------------------------------------------
+\subsection{Missing serial instantiation of \texttt{FlexibleSolverWrapper}
+            in MPI builds}
+\label{sec:fsw-serial-fix}
+% -------------------------------------------------------------------
+
+\paragraph{The error.}
+After the \texttt{extern template} fix the linker reported:
+
+\begin{verbatim}
+undefined symbol: FlexibleSolverWrapper<GpuSparseMatrixWrapper<double, false>,
+  GpuVector<double>, Dune::Communication<int>>::apply(...)
+>>> referenced by GpuSystemPreconditioner.cpp
+\end{verbatim}
+
+\paragraph{Root cause: \texttt{HAVE\_MPI} changes \texttt{CommunicationType}.}
+\texttt{FlexibleSolverWrapper.cpp} ends with:
+
+\begin{lstlisting}[caption={Before fix --- serial version absent in MPI builds}]
+#if HAVE_MPI
+using CommunicationType = Dune::OwnerOverlapCopyCommunication<int, int>;
+#else
+using CommunicationType = Dune::Communication<int>;
+#endif
+
+INSTANTIATE_FLEXIBLE_SOLVER_WRAPPER(double);  // uses CommunicationType
+\end{lstlisting}
+
+When \texttt{HAVE\_MPI} is defined (the normal HPC build), only the MPI
+specialisation \texttt{FlexibleSolverWrapper<\ldots, OwnerOverlapCopyCommunication>}
+is instantiated.  The serial specialisation with \texttt{Dune::Communication<int>}
+is never compiled.
+
+\texttt{GpuSystemPreconditioner} is sequential-only: it hardcodes
+\texttt{Dune::Communication<int>} as the communicator type (parallel GPU
+system support is deferred).  Therefore \texttt{GpuSystemPreconditioner.cpp.o}
+always references the serial specialisation --- which did not exist in MPI
+builds.
+
+This is a classic \textbf{configuration-dependent instantiation gap}: the
+template was fully instantiated for the no-MPI configuration, but a different
+set of specialisations was required once \texttt{HAVE\_MPI} was defined.
+
+\paragraph{Fix: split the instantiations.}
+
+\begin{lstlisting}[caption={After fix}]
+// Serial -- always needed (GpuSystemPreconditioner is sequential-only)
+#define INSTANTIATE_FLEXIBLE_SOLVER_WRAPPER_SERIAL(real_type) \
+    template class FlexibleSolverWrapper<GpuSparseMatrixWrapper<real_type>, \
+                                         GpuVector<real_type>, \
+                                         Dune::Communication<int>>
+
+INSTANTIATE_FLEXIBLE_SOLVER_WRAPPER_SERIAL(double);
+#if FLOW_INSTANTIATE_FLOAT
+INSTANTIATE_FLEXIBLE_SOLVER_WRAPPER_SERIAL(float);
+#endif
+
+// Parallel -- only when MPI is available
+#if HAVE_MPI
+#define INSTANTIATE_FLEXIBLE_SOLVER_WRAPPER_MPI(real_type) \
+    template class FlexibleSolverWrapper<GpuSparseMatrixWrapper<real_type>, \
+                                         GpuVector<real_type>, \
+                                         Dune::OwnerOverlapCopyCommunication<int,int>>
+
+INSTANTIATE_FLEXIBLE_SOLVER_WRAPPER_MPI(double);
+#if FLOW_INSTANTIATE_FLOAT
+INSTANTIATE_FLEXIBLE_SOLVER_WRAPPER_MPI(float);
+#endif
+#endif
+\end{lstlisting}
+
+The serial and MPI specialisations are now independent: both are compiled in
+MPI builds; only the serial version in no-MPI builds.  \texttt{ISTLSolverGPUISTL}
+(which uses the MPI communicator type) continues to work unchanged because the
+MPI specialisation is still provided.
+
+\medskip
+\noindent
+\textbf{C++ concepts illustrated:}
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{Configuration-dependent instantiation gap} --- a template may
+        be fully covered by its instantiation set in one build configuration
+        (no-MPI) and silently missing a required specialisation in another
+        (with-MPI), because a preprocessor guard selects a different type for
+        the instantiation.  The linker exposes this only at link time.
+  \item \textbf{Communicator type as a template parameter} --- using
+        \texttt{Dune::Communication<int>} vs.\
+        \texttt{Dune::OwnerOverlapCopyCommunication<int,int>} produces two
+        entirely unrelated template specialisations from the compiler's
+        perspective, even though they share the same constructor signature
+        and runtime behaviour for the serial case.
+  \item \textbf{Instantiation coverage} --- when a class template is used with
+        the explicit-instantiation model, the set of \texttt{template class}
+        statements must cover every type-argument combination that any client
+        TU will reference.  Gaps are link-time errors, not compile-time errors.
+\end{itemize}
+
+% -------------------------------------------------------------------
+\subsection{Spurious instantiation of MPI sender templates with serial
+            communicator (\texttt{FlexibleSolverWrapper.cpp})}
+\label{sec:fsw-if-constexpr-fix}
+% -------------------------------------------------------------------
+
+\paragraph{The error.}
+After the serial instantiation fix (Section~\ref{sec:fsw-serial-fix}) the
+compiler now saw two explicit specialisations of
+\texttt{FlexibleSolverWrapper}: one for \texttt{Dune::Communication<int>}
+(serial) and one for \texttt{Dune::OwnerOverlapCopyCommunication<int,int>}
+(MPI).  Instantiating the serial specialisation caused a compile error:
+
+\begin{verbatim}
+GpuAwareMPISender.hpp:62: error: no member named 'communicator'
+    in 'Dune::Communication<int>'
+GpuObliviousMPISender.hpp:60: error: no member named 'copyOwnerToAll'
+    in 'Dune::Communication<int>'
+GpuObliviousMPISender.hpp:69: error: no member named 'indexSet'
+    in 'Dune::Communication<int>'
+\end{verbatim}
+
+\paragraph{Root cause: template instantiation of an unreachable branch.}
+
+\texttt{createOperatorAndSolver} (the helper inside \texttt{FlexibleSolverWrapper.cpp})
+is a function template parameterised on \texttt{Comm}.  Its body contains
+the structure:
+
+\begin{lstlisting}
+if (!parallel || forceSerial) {
+    // serial path -- uses Dune::MatrixAdapter, no MPI
+} // HAVE_MPI else:
+else {
+    auto comm = makeGpuOwnerOverlapCopy<real_type, block_size, Comm>(*comm);
+    // ... GPUAwareMPISender / GPUObliviousMPISender instantiated here
+}
+\end{lstlisting}
+
+The runtime \texttt{if} prevents the MPI branch from \emph{executing} with a
+serial communicator.  But the compiler still \emph{instantiates both branches}
+of a regular \texttt{if} when processing a template specialisation.  So
+\texttt{makeGpuOwnerOverlapCopy<real\_type,~block\_size,~Dune::Communication<int>{}>}
+is instantiated, which in turn instantiates
+\texttt{GPUAwareMPISender} and \texttt{GPUObliviousMPISender} with
+\texttt{Dune::Communication<int>}.  Those classes call
+\texttt{.communicator()}, \texttt{.copyOwnerToAll()}, and \texttt{.indexSet()},
+which exist on \texttt{Dune::OwnerOverlapCopyCommunication} but not on
+\texttt{Dune::Communication<int>}.
+
+\paragraph{Fix: \texttt{if constexpr} guard in the MPI branch.}
+
+\begin{lstlisting}[caption={After fix}]
+#if HAVE_MPI
+    else {
+        if constexpr (!std::is_same_v<Comm, Dune::Communication<int>>) {
+            // MPI path -- only instantiated for real parallel Comm types
+            return matrix.dispatchOnBlocksize([&](auto blockSizeVal) {
+                ...
+                auto comm = makeGpuOwnerOverlapCopy<real_type, block_size, Comm>(*comm);
+                ...
+            });
+        } else {
+            // Serial communicator cannot legally reach here at runtime.
+            OPM_THROW(std::logic_error,
+                "FlexibleSolverWrapper: parallel branch reached with serial communicator.");
+        }
+    }
+#endif
+\end{lstlisting}
+
+With \texttt{if constexpr}, when \texttt{Comm = Dune::Communication<int>} the
+true-branch (containing \texttt{makeGpuOwnerOverlapCopy}) is a \emph{discarded
+statement}: it is parsed for syntax but never type-checked or instantiated for
+that template argument.  The sender templates are therefore never instantiated
+with the serial communicator.
+
+\medskip
+\noindent
+\textbf{C++ concepts illustrated:}
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{Regular \texttt{if} vs.\ \texttt{if constexpr} in templates}
+        --- a standard \texttt{if} prevents \emph{runtime execution} of a
+        branch but does not prevent \emph{compile-time instantiation} of its
+        body.  \texttt{if constexpr} (C++17) additionally discards the
+        untaken branch during instantiation so that it is never type-checked,
+        eliminating spurious compile errors from unreachable-but-invalid code.
+  \item \textbf{Transitivity of template instantiation} --- instantiating
+        function template $A$ may instantiate class template $B$ (via a type
+        alias or call expression in $A$'s body), which may instantiate member
+        functions of $B$.  An \emph{unreachable} call in $A$ is still enough
+        to trigger the entire chain at compile time.
+  \item \textbf{Type predicate as a compile-time gate} ---
+        \lstinline|std::is_same_v<Comm, Dune::Communication<int>>| is a
+        compile-time Boolean expression suitable as the condition of
+        \texttt{if constexpr}.  It lets the same function template body serve
+        both serial and parallel communicator types without duplicating code.
+\end{itemize}
+
+% ===================================================================
+\section{File-by-File Implementation Notes}
+\label{sec:files}
+% ===================================================================
+
+\subsection{\texttt{GpuSparseMatrixGeneric.hpp/.cpp} (modified)}
+\label{sec:generic}
+
+Changes relative to the upstream file:
+
+\begin{enumerate}
+  \item Added \texttt{const int m\_numberOfCols} private member (after
+        \texttt{m\_numberOfRows}).
+  \item Main constructor: added \texttt{std::size\_t numberOfCols = 0} as the
+        7th parameter; initialises
+        \texttt{m\_numberOfCols = (numberOfCols == 0 ? numberOfRows :
+        numberOfCols)}.  Validates that non-square (\texttt{numberOfCols !=
+        numberOfRows}) is only requested with \texttt{blockSize == 1}.
+  \item \texttt{GpuVector}-based constructor and copy constructor: initialise
+        \texttt{m\_numberOfCols = m\_numberOfRows} (square).
+  \item \texttt{M()} const getter: returns \texttt{detail::to\_size\_t(m\_numberOfCols)}.
+  \item \texttt{initializeMatrixDescriptor()}: CSR branch now passes
+        \texttt{m\_numberOfCols} as the column count to
+        \texttt{cusparseCreateCsr}.
+  \item \texttt{preprocessSpMV()}: uses separate \texttt{inputVecSize =
+        m\_numberOfCols * m\_blockSize} and \texttt{outputVecSize =
+        m\_numberOfRows * m\_blockSize} for the temporary vector descriptors.
+  \item \texttt{spMV()}: validates \texttt{x} against \texttt{M()} and
+        \texttt{y} against \texttt{N()} instead of calling
+        \texttt{assertSameSize} on both.
+\end{enumerate}
+
+\subsection{\texttt{GpuSystemTypes.hpp} (new)}
+\label{sec:types}
+
+Namespace \texttt{Opm::gpusystem}.  Contains:
+
+\begin{description}
+  \item[Constants.]
+    \texttt{numResDofs} and \texttt{numWellDofs} brought in via \texttt{using}
+    from \texttt{system/SystemTypes.hpp}; not duplicated.
+
+  \item[Matrix type aliases.]
+    \texttt{GpuRRMatrixT<Scalar>} ($A$, $3\times 3$ blocks) and
+    \texttt{GpuWWMatrixT<Scalar>} ($D$, $4\times 4$ blocks) alias
+    \texttt{gpuistl::GpuSparseMatrixWrapper<Scalar>} (square BSR).
+    \texttt{GpuRWMatrixT<Scalar>} ($C$) and \texttt{GpuWRMatrixT<Scalar>} ($B$)
+    alias \texttt{gpuistl::GpuSparseMatrixGeneric<Scalar>} (scalar CSR).
+
+  \item[\texttt{GpuSystemVectorT<Scalar>}.]
+    Struct with two \texttt{GpuVector} members (\texttt{res}, \texttt{well}).
+    Implements all BLAS operations (assignment, \texttt{+=}, \texttt{-=},
+    \texttt{*=}, \texttt{axpy}, \texttt{dot}, \texttt{two\_norm},
+    \texttt{dim}) by delegating to \texttt{GpuVector}.  Provides
+    \texttt{static fromCpu()} and \texttt{toCpu()} for host$\leftrightarrow$device
+    round-trips.
+
+  \item[\texttt{GpuSystemMatrixT<Scalar>}.]
+    Non-owning view.  Pointers:
+    \texttt{const GpuRRMatrixT* A}, \texttt{const GpuRWMatrixT* C},
+    \texttt{const GpuWRMatrixT* B}, \texttt{const GpuWWMatrixT* D},
+    \texttt{const WWMatrixT* cpuD} (CPU copy of $D$ for the well sub-solver).
+    Named getters: \texttt{getRR()}, \texttt{getRW()}, \texttt{getWR()},
+    \texttt{getWW()}, \texttt{getCpuD()}.
+    Implements \texttt{mv}/\texttt{umv}/\texttt{usmv} via cuSPARSE SpMV on all
+    four sub-blocks.
+
+  \item[\texttt{makeNonSquareScalarGpuMatrix<Scalar, R, C>}.]
+    See Section~\ref{sec:nonSquare}.
+\end{description}
+
+\subsection{\texttt{GpuSystemPreconditioner.hpp} (new)}
+\label{sec:precond}
+
+Implements the same 3-stage reservoir--well algorithm as
+\texttt{SystemPreconditioner} with GPU vectors.  Reservoir sub-solvers
+(\texttt{resSolver\_}, \texttt{resSmoother\_}) are
+\texttt{gpuistl::detail::FlexibleSolverWrapper} instances over the GPU $A$ block.
+The well sub-solver (\texttt{wellSolver\_}) is a CPU
+\texttt{Dune::FlexibleSolver} over a \texttt{WWMatrixT} (CPU $D$ copy).
+
+The well PCIe round-trip is encapsulated in \texttt{applyWellSolverCpu(gpuSol,
+gpuRhs)}:
+\begin{enumerate}
+  \item \texttt{gpuRhs.copyToHost(cpuWRes\_)} — device$\to$host.
+  \item \texttt{wellSolver\_->apply(cpuDwSol\_, cpuWRes\_, result)} — CPU solve.
+  \item \texttt{gpuSol.copyFromHost(cpuDwSol\_)} — host$\to$device.
+\end{enumerate}
+
+\subsection{\texttt{GpuSystemPreconditioner.cpp} (new)}
+
+Explicit template instantiations for \texttt{double} (and \texttt{float} under
+\texttt{FLOW\_INSTANTIATE\_FLOAT}).  Also instantiates the
+\texttt{Dune::FlexibleSolver<WellOperator>} type used by the CPU well
+sub-solver, which is not covered by any existing instantiation site.
+
+\subsection{\texttt{GpuSystemPreconditionerFactory.hpp} (new)}
+
+Defines \texttt{GpuSystemSeqOpT<Scalar>} (a
+\texttt{Dune::MatrixAdapter<GpuSystemMatrixT<Scalar>, GpuSystemVectorT<Scalar>,
+GpuSystemVectorT<Scalar>>}) and registers a
+\texttt{"gpu\_system\_cpr"} creator in
+\texttt{PreconditionerFactory<GpuSystemSeqOpT<Scalar>, SequentialInformation>}.
+
+The creator lambda retrieves \texttt{cpuD} from the operator via
+\texttt{op.getmat().getCpuD()}, extracts the reservoir-only weights calculator
+from the system-level \texttt{weightsCalc} (via \texttt{weightsCalc().res}),
+and constructs \texttt{GpuSystemPreconditioner<Scalar>}.
+
+Also provides the partial specialisation of \texttt{is\_gpu\_operator} for
+\texttt{GpuSystemSeqOpT<Scalar>} that makes the UMFPACK guard in
+\texttt{FlexibleSolver\_impl.hpp} skip UMFPACK instantiation for this type.
+See Section~\ref{sec:umfpack-fix} for the full explanation.
+
+\subsection{\texttt{ISTLSolverGPUSystem.hpp} (new)}
+\label{sec:solver}
+
+GPU solver class deriving from \texttt{AbstractISTLSolver<TypeTag>}
+(not \texttt{ISTLSolverGPUISTL} as originally planned; see below).
+Overrides \texttt{prepare()} and \texttt{solve()}.
+
+\paragraph{Additional data members.}
+
+\begin{lstlisting}
+// GPU reservoir matrix and RHS
+std::optional<GpuSparseMatrix>  gpuA_;
+std::optional<GpuVec>           gpuRhs_;
+
+// GPU well matrices (B=WR 4x3, C=RW 3x4, D=WW 4x4)
+// B and C: non-square blocks, stored as scalar CSR (GpuSparseMatrixGeneric).
+// D: square 4x4 blocks, uses standard GpuSparseMatrix (BSR).
+std::optional<gpuistl::GpuSparseMatrixGeneric<Scalar>> gpuB_;  // always rebuilt
+std::optional<gpuistl::GpuSparseMatrixGeneric<Scalar>> gpuC_;  // always rebuilt
+std::optional<GpuSparseMatrix>                         gpuD_;  // incremental update
+
+// CPU-side merged well matrices
+WRMatrixT<Scalar>  mergedB_;   RWMatrixT<Scalar>  mergedC_;
+WWMatrixT<Scalar>  mergedD_;   WellVectorT<Scalar> mergedWellResidual_;
+std::vector<int>   wellDofOffsets_;
+WellVectorT<Scalar> cpuWellSolution_;
+
+// System view and GPU work vectors (optional to allow emplace() construction)
+GpuSystemMatrixT<Scalar>                sysMatrix_;
+std::optional<GpuSystemVectorT<Scalar>> sysX_;
+std::optional<GpuSystemVectorT<Scalar>> sysRhs_;
+
+// Outer solver and preconditioner
+std::unique_ptr<GpuSystemSeqOp> sysOp_;
+std::unique_ptr<OuterSolverT>   sysSolver_;
+SysPrecondT*                    sysPrecond_ = nullptr;  // non-owning
+bool sysInitialized_ = false;
+std::size_t cachedWellDofs_ = 0;
+\end{lstlisting}
+
+\paragraph{\texttt{prepareGpuSystemSolver()} logic.}
+
+\begin{lstlisting}
+void prepareGpuSystemSolver(const Matrix& M, Vector& b) {
+    // 1. Upload reservoir matrix to GPU
+    if (!gpuA_)
+        gpuA_.emplace(GpuSparseMatrix::fromMatrix(M));
+    else
+        gpuA_->updateNonzeroValues(M, /*synchronize=*/true);
+
+    // 2. Upload reservoir RHS to GPU
+    if (!gpuRhs_)
+        gpuRhs_.emplace(b);
+    else
+        gpuRhs_->copyFromHostAsync(b);
+
+    // 3. Collect and merge per-well B/C/D matrices on CPU
+    // ... addBCDMatrix() + WellMatrixMerger ...
+    const std::size_t newWellDofs = merger.getMergedD().N();
+    const bool needRebuild = !sysInitialized_
+                          || (newWellDofs != cachedWellDofs_);
+    mergedB_ = std::move(merger.getMergedB());
+    mergedC_ = std::move(merger.getMergedC());
+    mergedD_ = std::move(merger.getMergedD());
+    cachedWellDofs_ = newWellDofs;
+
+    // 4. Upload well matrices to GPU
+    // B (4x3) and C (3x4): non-square, always rebuilt as scalar CSR
+    gpuB_.emplace(makeNonSquareScalarGpuMatrix<Scalar,
+                  numWellDofs, numResDofs>(mergedB_));
+    gpuC_.emplace(makeNonSquareScalarGpuMatrix<Scalar,
+                  numResDofs, numWellDofs>(mergedC_));
+    // D (4x4): square, incremental when possible
+    if (needRebuild || !gpuD_)
+        gpuD_.emplace(GpuSparseMatrix::fromMatrix(mergedD_));
+    else
+        gpuD_->updateNonzeroValues(mergedD_, /*synchronize=*/true);
+
+    // 5. Set block pointers in the system view
+    sysMatrix_.A    = &*gpuA_;
+    sysMatrix_.B    = &*gpuB_;
+    sysMatrix_.C    = &*gpuC_;
+    sysMatrix_.D    = &*gpuD_;
+    sysMatrix_.cpuD = &mergedD_;
+
+    // 6. Rebuild or update preconditioner
+    if (needRebuild) {
+        createGpuSystemSolver();
+        sysInitialized_ = true;
+    } else {
+        sysPrecond_->update();
+    }
+}
+\end{lstlisting}
+
+\paragraph{\texttt{solve()} logic.}
+
+Builds \texttt{sysRhs\_} by copying the reservoir RHS from the GPU upload
+(\texttt{gpuRhs\_}) and the well residual from CPU
+(\texttt{mergedWellResidual\_}).  Both \texttt{sysRhs\_} and \texttt{sysX\_}
+are \texttt{std::optional<GpuSystemVectorT>} and are created via
+\texttt{emplace(nRes, nWell)} to avoid zero-resize issues in
+\texttt{GpuVector::operator=}.  Calls \texttt{sysSolver\_->apply()}, then
+copies the reservoir solution back to the CPU via \texttt{sysX\_->res.copyToHost(x)}
+and the well solution to \texttt{cpuWellSolution\_} for
+\texttt{getWellSolution()}.
+
+\subsection{\texttt{FlexibleSolverWrapper.cpp} (modified)}
+
+Replaced the single \texttt{INSTANTIATE\_FLEXIBLE\_SOLVER\_WRAPPER} macro (which
+used a \texttt{CommunicationType} alias that resolves to
+\texttt{OwnerOverlapCopyCommunication<int,int>} in MPI builds) with two
+independent macros: \texttt{INSTANTIATE\_FLEXIBLE\_SOLVER\_WRAPPER\_SERIAL}
+(always emitted, uses \texttt{Dune::Communication<int>}) and
+\texttt{INSTANTIATE\_FLEXIBLE\_SOLVER\_WRAPPER\_MPI} (guarded by
+\texttt{\#if HAVE\_MPI}, uses \texttt{OwnerOverlapCopyCommunication<int,int>}).
+See Section~\ref{sec:fsw-serial-fix}.
+
+\subsection{\texttt{PreconditionerFactory\_gpu\_instantiate.cpp} (modified)}
+
+Added \texttt{\#include} of \texttt{GpuSystemPreconditionerFactory.hpp} and two
+explicit instantiations:
+
+\begin{lstlisting}
+template class ::Opm::PreconditionerFactory<
+    Opm::gpusystem::GpuSystemSeqOpT<double>, ::Opm::CommSeq>;
+// (and float under FLOW_INSTANTIATE_FLOAT)
+\end{lstlisting}
+
+Mirrors the existing pattern for
+\texttt{GpuSparseMatrixWrapper}-based operators already present in this file.
+See Section~\ref{sec:precondfactory-fix} for the full explanation.
+
+\subsection{Modified existing files}
+
+All four modifications from the plan were applied as described:
+
+\begin{description}
+  \item[\texttt{ISTLSolverRuntimeOptionProxy.hpp}]
+    The \texttt{UseSystemSolver} branch now dispatches to
+    \texttt{gpusystem::ISTLSolverGPUSystem<TypeTag>} when the backend is
+    \texttt{GPU} (inside \texttt{\#if HAVE\_CUDA}).  The CPU branch is
+    unchanged.  The hard error for non-CPU backends is replaced by the
+    conditional GPU instantiation.
+
+  \item[\texttt{ISTLSolverGPUISTL.hpp}]
+    The hard error at the \texttt{matrix\_add\_well\_contributions=false} check
+    is guarded by \texttt{\&\& !Parameters::Get<Parameters::UseSystemSolver>()},
+    so the non-system GPU path (\texttt{ISTLSolverGPUISTL}) does not reject
+    \texttt{matrix\_add\_well\_contributions=false} when the system solver is
+    active.  (Note: \texttt{ISTLSolverGPUSystem} itself derives from
+    \texttt{AbstractISTLSolver}, not \texttt{ISTLSolverGPUISTL}, so this guard
+    is relevant only for preventing false-positive errors in the standard GPU
+    path when both parameters are registered.)
+
+  \item[\texttt{setupPropertyTree.hpp/.cpp}]
+    \texttt{setupGpuSystemCPR()} added.  Mirrors \texttt{setupSystemCPR()} but
+    uses GPU-capable preconditioner types for the reservoir sub-solver
+    (\texttt{"dilu"} fine smoother, \texttt{"cpr"} with AMG coarse solver) and
+    defaults the well solver to UMFPACK.  Routed from the selection map for the
+    keys \texttt{"gpu\_system\_cpr"} and \texttt{"gpu\_system\_solver"}.
+
+  \item[\texttt{StandardPreconditioners\_gpu\_serial.hpp}]
+    A \texttt{"gpu\_system\_cpr"} creator added, delegating to
+    \texttt{GpuSystemPreconditionerFactory.hpp}.
+\end{description}
+
+% ===================================================================
+\section{Runtime Bugs Fixed During First GPU Execution}
+\label{sec:runtime-bugs}
+% ===================================================================
+
+The GPU path was first exercised on AMD HIP hardware.  Three bugs were
+encountered and fixed; they are documented here with the C++ and CUDA/HIP
+concepts they involve.
+
+% -------------------------------------------------------------------
+\subsection{Unregistered preconditioner type causes exception chain}
+\label{sec:runtime-paroverilu0}
+% -------------------------------------------------------------------
+
+\paragraph{The error.}
+
+Running \texttt{flow\_blackoil} with
+\texttt{--linear-solver-accelerator=gpu} terminated with a SIGSEGV
+(\texttt{SEGV\_ACCERR}, invalid permissions on a mapped page), which is the
+operating-system signal for a stack overflow on Linux.  The backtrace showed
+repeating frame addresses, confirming an infinite recursion.
+
+\paragraph{Root cause.}
+
+The solver configuration JSON contained
+\begin{lstlisting}
+"preconditioner": { "type": "paroverilu0" }
+\end{lstlisting}
+for the reservoir smoother inside the GPU system CPR preconditioner.
+\texttt{"paroverilu0"} is registered in the \emph{CPU}
+\texttt{PreconditionerFactory} but not in the GPU factory
+(\texttt{PreconditionerFactory} instantiated over
+\texttt{GpuSparseMatrixWrapper}-based operators).  When
+\texttt{FlexibleSolverWrapper} attempted to create the preconditioner it
+threw \texttt{std::invalid\_argument}.  The exception propagated through the
+\texttt{GpuSystemPreconditioner} constructor chain, triggering destructors
+that tried to clean up partially initialised objects, which in turn called
+back into the same constructor path --- an infinite recursion that overflowed
+the stack.
+
+\paragraph{GPU preconditioner registry.}
+
+The GPU-capable preconditioner types registered in the factory for
+\texttt{GpuSparseMatrixWrapper}-based operators are:
+\texttt{ilu0} (\texttt{GpuSeqILU0}), \texttt{opmilu0}
+(\texttt{OpmGpuILU0}), \texttt{jac}, \texttt{dilu}, \texttt{cpr}, and
+\texttt{cprt}.  CPU-only types (\texttt{paroverilu0}, \texttt{amg}, etc.) are
+absent and will throw at runtime.
+
+\paragraph{Fix.}
+
+In \texttt{gpu\_systemsolver.json}, replaced
+\texttt{"type": "paroverilu0"} with \texttt{"type": "opmilu0"} in the
+\texttt{reservoir\_smoother.preconditioner} block.  \texttt{OpmGpuILU0} uses
+the cuSPARSE generic API and is registered in the GPU factory.
+
+% -------------------------------------------------------------------
+\subsection{Legacy BSR API incompatible with block-size-1 generic-API matrix}
+\label{sec:runtime-bsr-compat}
+% -------------------------------------------------------------------
+
+\paragraph{The error.}
+
+After fixing the factory registration, the solver still segfaulted during the
+first linear solve.  Investigation pointed to the CPR coarse-level solve: the
+coarse pressure matrix is a \texttt{GpuSparseMatrixWrapper<Scalar>} with
+block size~1, but the selected coarse preconditioner was
+\texttt{"type": "ilu0"}, which maps to \texttt{GpuSeqILU0}.
+
+\paragraph{Root cause.}
+
+\texttt{GpuSeqILU0} uses the \emph{legacy BSR cuSPARSE API}
+(\texttt{cusparseDbsrsvAnalysis} / \texttt{cusparseDbsrsvSolve}).  On CUDA
+$\geq 13$ (and the corresponding HIP/rocSPARSE versions), a
+\texttt{GpuSparseMatrixWrapper<Scalar>} built from a scalar matrix uses the
+\emph{generic cuSPARSE API} (\texttt{cusparseCreateCsr}).  The two API
+families maintain separate internal descriptors.  Passing a generic-API
+matrix handle to a legacy-API solve routine is undefined behaviour; on recent
+driver versions it manifests as a segfault inside the driver.
+
+\paragraph{Why block size~1 matters.}
+
+The CPR coarse system contains one pressure unknown per grid cell.  After
+restriction, the coarse matrix has $1\times 1$ blocks, i.e.\ it is a scalar
+matrix.  \texttt{GpuSparseMatrixWrapper} detects block size at construction
+and uses the generic API for block size~1 on CUDA $\geq 13$.
+
+\paragraph{Fix.}
+
+In \texttt{gpu\_systemsolver.json}, replaced
+\begin{lstlisting}
+"coarsesolver": {
+    "preconditioner": { "type": "ilu0" }
+}
+\end{lstlisting}
+with \texttt{"type": "opmilu0"}.  \texttt{OpmGpuILU0} uses the generic
+cuSPARSE API exclusively and is compatible with block-size-1 matrices.
+
+% -------------------------------------------------------------------
+\subsection{\texttt{GpuVector::operator=} silent-skip causes size-0 work vectors}
+\label{sec:runtime-gpuvec-zero}
+% -------------------------------------------------------------------
+
+\paragraph{The error.}
+
+After the JSON fixes, the GPU solver was called but threw:
+\begin{verbatim}
+[GpuVector.hpp:194] Given incompatible vector size.
+GpuVector has size 0, however, BlockVector has N() = 46, and dim = 184.
+\end{verbatim}
+inside \texttt{copyFromHost}.  The timestep was chopped.
+
+\paragraph{Root cause: \texttt{GpuVector::operator=(const GpuVector\&)}.}
+
+The copy-assignment operator in \texttt{GpuVector.cpp} (lines~66--80) is:
+\begin{lstlisting}
+GpuVector<T>& GpuVector<T>::operator=(const GpuVector<T>& other)
+{
+    if (m_numberOfElements > 0 && other.m_numberOfElements > 0) {
+        assertSameSize(other);
+        OPM_GPU_SAFE_CALL(cudaMemcpy(...));
+    }
+    return *this;  // silent no-op when *this has size 0
+}
+\end{lstlisting}
+When \texttt{this->m\_numberOfElements == 0} (a default-constructed vector),
+the condition is false and the function returns without copying anything ---
+neither the data nor the element count.  This is the intended behaviour for
+\emph{same-size} memcpy, but it silently breaks the ``resize by assignment''
+idiom \texttt{v = GpuVector(n)}: the temporary is correctly sized but
+\texttt{v} remains size-0 after the call.
+
+\paragraph{Where it was triggered.}
+
+\texttt{ISTLSolverGPUSystem} holds \texttt{sysX\_} and \texttt{sysRhs\_} as
+plain \texttt{GpuSystemVectorT} members (default-constructed, all
+\texttt{GpuVector} sub-members start with size~0).  The original
+\texttt{solve()} code attempted to size them with:
+\begin{lstlisting}
+sysRhs_.res = *gpuRhs_;          // *this is size-0; no-op
+if (sysRhs_.well.dim() != nWell)
+    sysRhs_.well = GpuVector(nWell); // *this is size-0; no-op
+sysRhs_.well.copyFromHost(mergedWellResidual_); // throws: 0 != 184
+\end{lstlisting}
+Both assignments were silently skipped on the first call (first Newton
+iteration of the first timestep), so \texttt{sysRhs\_.well} was still size-0
+when \texttt{copyFromHost} ran.
+
+\paragraph{Fix.}
+
+Use \texttt{GpuVector::resize(n)} instead of assignment for the initial
+sizing.  \texttt{resize()} unconditionally allocates new GPU memory regardless
+of the current \texttt{m\_numberOfElements} (even from a
+\texttt{nullptr}/size-0 default-constructed state).  The corrected block in
+\texttt{ISTLSolverGPUSystem::solve()} is:
+
+\begin{lstlisting}
+// NOTE: GpuVector::operator=(const GpuVector&) silently skips the copy
+// when *this has size 0 (it only memcpy-s when both sides are non-zero).
+// Using resize() first guarantees the target is properly allocated before
+// any copy or copyFromHost, regardless of the initial (default-constructed)
+// size-0 state.
+sysRhs_.res.resize(nRes);
+sysRhs_.res = *gpuRhs_;
+sysRhs_.well.resize(nWell);
+sysRhs_.well.copyFromHost(mergedWellResidual_);
+sysX_.res.resize(nRes);
+sysX_.well.resize(nWell);
+sysX_ = Scalar(0);
+\end{lstlisting}
+
+Subsequent calls (same well-DOF count) hit the \texttt{resize} path again,
+but \texttt{GpuVector::resize} is a no-op when the size is already correct
+(\texttt{new\_size == m\_numberOfElements}), so there is no extra allocation
+overhead on warm restarts.
+
+% ===================================================================
+\section{Open Issues and Future Work}
+\label{sec:open}
+% ===================================================================
+
+\begin{enumerate}
+  \item \textbf{Rectangular $B$/$C$ SpMV --- resolved.}
+    Stored as scalar-CSR \texttt{GpuSparseMatrixGeneric}; rebuilt each Newton
+    step.  No open work.
+
+  \item \textbf{HIP portability --- headers done; hardware untested.}
+    \texttt{\#if USE\_HIP} include guards added to all \texttt{gpusystem/}
+    headers and CMake blocks extended to \texttt{CONVERT\_CUDA\_TO\_HIP}
+    (Section~\ref{sec:hip}).  Code paths not yet exercised on an AMD GPU.
+
+  \item \textbf{UMFPACK compile error --- resolved.}
+    Partial specialisation of \texttt{is\_gpu\_operator} for
+    \texttt{GpuSystemSeqOpT<Scalar>} added to
+    \texttt{GpuSystemPreconditionerFactory.hpp} (Section~\ref{sec:umfpack-fix}).
+    No open work.
+
+  \item \textbf{Duplicate symbol linker error (\texttt{tpfalinearizer.hh}) --- resolved.}
+    \texttt{inline} added to \texttt{copy\_to\_gpu} and \texttt{make\_view} in
+    \texttt{tpfalinearizer.hh} (Section~\ref{sec:odr-fix}).  No open work.
+
+  \item \textbf{Missing \texttt{PreconditionerFactory} instantiation --- resolved.}
+    \texttt{PreconditionerFactory<GpuSystemSeqOpT<Scalar>, CommSeq>} added to
+    \texttt{PreconditionerFactory\_gpu\_instantiate.cpp}; implicit instantiation
+    of \texttt{GpuSystemPreconditioner<Scalar>} in that GPU TU suppressed with
+    \texttt{extern template} (Section~\ref{sec:precondfactory-fix}).  No open work.
+
+  \item \textbf{Missing serial \texttt{FlexibleSolverWrapper} instantiation in
+    MPI builds --- resolved.}
+    \texttt{FlexibleSolverWrapper.cpp} now always instantiates the
+    \texttt{Communication<int>} serial specialisation, independently of
+    whether \texttt{HAVE\_MPI} is defined
+    (Section~\ref{sec:fsw-serial-fix}).  No open work.
+
+  \item \textbf{\texttt{FlexibleSolverWrapper} with \texttt{comm=nullptr} ---
+    resolved.}
+    The serial constructor path passes \texttt{comm=nullptr}.  Confirmed safe
+    during first GPU run: the serial branch in \texttt{createOperatorAndSolver}
+    never dereferences \texttt{comm}.
+
+  \item \textbf{\texttt{GpuVector::operator=} silent-skip for size-0 vectors ---
+    resolved.}
+    The ``resize by assignment'' idiom silently failed for default-constructed
+    (size-0) \texttt{GpuVector} members of \texttt{sysX\_} and \texttt{sysRhs\_}.
+    Fixed with \texttt{resize()} calls in \texttt{ISTLSolverGPUSystem::solve()}
+    (Section~\ref{sec:runtime-gpuvec-zero}).  The related
+    \texttt{copyToHost}/\texttt{copyFromHost} block-size-4 well round-trip
+    relies on the same vectors; now that sizing is correct the round-trip is
+    exercised each Newton step.
+
+  \item \textbf{Outer Krylov solver over \texttt{GpuSystemVectorT} ---
+    confirmed working.}
+    \texttt{FlexibleSolverWrapper<GpuSystemMatrixT, GpuSystemVectorT,}
+    \texttt{Dune::Communication<int>>} runs without issues; the BiCGStab
+    implementation only requires the dot, axpy, and norm operations already
+    provided by \texttt{GpuSystemVectorT}.
+
+  \item \textbf{GPU-native well solver.}
+    UMFPACK is CPU-only.  A GPU DILU or ILU0 solver on the $D$ block would
+    eliminate the PCIe round-trip at Stages 2 and 3.  Deferred.
+
+  \item \textbf{GPU timing accuracy.}
+    Stage timers use \texttt{Dune::Timer} (wall-clock, no GPU synchronisation).
+    GPU stage times will be underestimated.  Replace with CUDA events (or HIP
+    equivalents) when performance data is needed.
+\end{enumerate}
+
+\end{document}

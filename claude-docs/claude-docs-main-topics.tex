@@ -1,0 +1,1812 @@
+% claude-docs-main-topics.tex
+% Consolidated summary of the documents in claude-docs/ (April--November
+% 2026): OPM Flow background, the system_cpr preconditioner, its CPU and
+% GPU implementations, Hypre on the AMD W7900, well scaling, and the
+% November 2026 benchmarks.  Where older documents disagree with newer
+% ones, the newer (code-checked) version is used and the difference noted.
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+% Keep -- as two hyphens in typewriter text (command-line options).
+\DisableLigatures[-]{encoding=T1,family=tt*}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{mdframed}
+\usepackage{needspace}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+
+% Allow line breaks after underscores in identifiers and paths.
+\let\oldunderscore\_
+\renewcommand{\_}{\oldunderscore\allowbreak}
+\emergencystretch=3em
+\sloppy
+
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+  morekeywords={constexpr,nullptr,override,requires,template,typename,using,auto},
+}
+\lstdefinestyle{plain}{
+  basicstyle=\ttfamily\small,
+  frame=single,
+  framesep=4pt,
+  breaklines=true,
+  showstringspaces=false,
+  captionpos=b,
+}
+\lstset{style=cpp}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+}
+
+\newmdenv[
+  linecolor=blue!50!black,
+  linewidth=1pt,
+  backgroundcolor=blue!3,
+  roundcorner=4pt,
+]{notebox}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% -------------------------------------------------------------------
+\title{The \texttt{system\_cpr} Preconditioner in OPM Flow:\\
+       Main Topics from the \texttt{claude-docs} Collection}
+\author{OPM System Solver --- \texttt{opm-syssolver}}
+\date{2 December 2026}
+% -------------------------------------------------------------------
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document collects the main results of the eighteen technical notes in
+\texttt{claude-docs/}, written between April and November 2026.  It covers
+the mathematical background of OPM Flow (black-oil equations,
+finite-volume discretization, Newton, the coupled reservoir--well system and
+the ways well contributions reach the linear solver, and the simulation
+workflow from deck to linear solve), the Krylov solvers and preconditioners
+available in Flow on CPU and GPU, the \texttt{system\_cpr} preconditioner and
+its CPRW variant, the CPU implementation that is upstream since PR~\#7111,
+the GPU backend in the PR branch \texttt{pr/gpu-system-solver} and a
+device well solve by block cyclic reduction, the Hypre
+BoomerAMG problems on the AMD Radeon PRO W7900 and their fixes, scaling of
+the well equations, and the November 2026 benchmarks against OPM's default
+CPRW solver.  Where an older note disagrees with a newer one, this document
+follows the newer note, which was checked against the code, and says so.
+Section~\ref{sec:sources} lists the source notes and which of them are
+superseded.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{OPM Flow Background}
+\label{sec:background}
+% ===================================================================
+
+\subsection{Black-oil model}
+
+The black-oil model has three phases $\alpha\in\{w,o,g\}$ and three surface
+components $c\in\{W,O,G\}$.  Gas dissolves in oil ($R_s$) and oil vaporizes
+into gas ($R_v$); formation volume factors $B_\alpha$ convert reservoir to
+surface volumes.  For each component,
+\[
+  \frac{\partial}{\partial t}\bigl(\phi A_c\bigr) + \nabla\cdot F_c = Q_c,
+\]
+with accumulation terms
+$A_W = S_w/B_w$, $A_O = S_o/B_o + R_v S_g/B_g$,
+$A_G = S_g/B_g + R_s S_o/B_o$, Darcy phase velocities
+$u_\alpha = -\lambda_\alpha K(\nabla p_\alpha - \rho_\alpha g)$ with mobility
+$\lambda_\alpha = k_{r\alpha}/\mu_\alpha$, and component fluxes
+$F_W = u_w/B_w$, $F_O = u_o/B_o + R_v u_g/B_g$, $F_G = u_g/B_g + R_s u_o/B_o$.
+Capillary pressures link the phase pressures and $S_w+S_o+S_g=1$.
+
+Flow uses variable switching: each cell has three primary variables,
+$(p_o, S_w, R_s)$ when undersaturated, $(p_o, S_w, S_g)$ with three phases,
+and $(p_g, S_w, R_v)$ for wet gas.
+
+\subsection{Discretization}
+
+OPM Flow uses a \textbf{cell-centered finite volume method}, not finite
+elements.  \code{FlowBaseProblemProperties.hpp} selects
+\code{EcfvDiscretization} (element-centered finite volume) for every Flow
+problem:
+\begin{itemize}
+  \item unknowns at cell centers, one control volume per cell (usually a
+        corner-point \code{CpGrid});
+  \item two-point flux approximation (TPFA),
+        $q_{\alpha,ij} = T_{ij}\,\lambda_{\alpha,\mathrm{up}}\,
+        (p_{\alpha,i}-p_{\alpha,j}-\bar\rho_\alpha g(z_i-z_j))$, with the
+        transmissibility $T_{ij}$ the harmonic mean of the two
+        half-transmissibilities, and upstream mobilities;
+  \item NNCs, faults and \code{MULT*} keywords enter only through $T_{ij}$;
+  \item fully implicit backward Euler in time, solved with Newton's
+        method;
+  \item Jacobian by forward-mode automatic differentiation
+        (\code{Evaluation} objects carry value and derivatives).
+\end{itemize}
+opm-models also has a vertex-centered (box, CVFE) discretization, which is
+finite-element based, but Flow does not use it.
+
+The Dune grid interface uses finite element vocabulary (elements, reference
+elements, geometry maps) but is discretization-agnostic: it describes only
+geometry and topology, allows nonconforming intersections, and supports
+polygonal elements with only measure and barycenter.  The 2021 Dune paper
+(Bastian et al., arXiv:1909.13672v3, Sec.~3.3) states that the design
+``explicitly avoids any reference to ansatz functions'' and names the Open
+Porous Media Initiative as a finite-volume user.  OPM uses it purely as a
+finite-volume grid: transmissibilities are computed once by looping over
+intersections, and \code{TpfaLinearizer} then works from a cached neighbor
+list.
+
+\subsection{Newton and the Jacobian}
+
+Per time step the residual $R_{c,i} = V_{p,i}(A_{c,i}^{n+1}-A_{c,i}^n)/\Delta t
++ \sum_j F_{c,ij}^{n+1} - Q_{c,i}^{n+1}$ is driven to zero by
+\[
+  J^{(k)}\,\delta x^{(k)} = -R(x^{(k)}), \qquad
+  x^{(k+1)} = x^{(k)} + \omega\,\delta x^{(k)},\quad \omega\in(0,1].
+\]
+$J$ is a block-sparse matrix with $3\times3$ blocks whose pattern is the
+grid connectivity: one block row per cell, a 7-point pattern on structured
+grids, plus NNC entries.  This is the reservoir block $A$ that the CPR
+pressure stage works on.
+
+\label{sec:newton-convergence}
+Newton converges when two criteria, evaluated per component $c$ on the
+reservoir residual, both pass (and the well equations have converged):
+\begin{align*}
+  \mathrm{CNV}_c &= \bar B_c\,\Delta t\,\max_i \frac{|R_{c,i}|}{V_{p,i}}
+  && \text{(convergence value: local, worst cell)},\\
+  \mathrm{MB}_c  &= \bar B_c\,\Delta t\,
+                    \frac{\bigl|\sum_i R_{c,i}\bigr|}{\sum_i V_{p,i}}
+  && \text{(material balance: global, net imbalance)},
+\end{align*}
+where $\bar B_c$ is the cell-averaged formation volume factor.  Both are
+dimensionless, roughly saturation errors: CNV catches large local errors
+that cancel in the MB sum; MB checks that total mass is conserved.
+Defaults are \code{--tolerance-cnv=1e-2} and \code{--tolerance-mb=1e-7}.
+Relaxed values ($1.0$ and $10^{-6}$) are used on the final Newton
+iteration, when the cells violating CNV hold only a small pore-volume
+fraction, or when the solution-update tolerances are met
+(\code{NonlinearSystemBlackOilReservoir\_impl.hpp}).  The linear solver
+converges on a relative residual reduction.
+
+\subsection{Wells and the coupled system}
+
+Perforation $p$ of a well connects to cell $i_p$ through the Peaceman model
+$q_{\alpha,p} = \mathrm{WI}_p\,\lambda_{\alpha,i_p}(p_{\alpha,i_p} - p_{w,p})$.
+A well block has four unknowns (total rate, two fractions and a
+pressure-like variable: the bottom-hole pressure for a standard well, the
+segment pressure for a segment of a multisegment well) and four equations
+(three component balances and one control equation).  The linearized
+coupled system is
+\begin{equation}
+\label{eq:system}
+S\,x =
+\begin{bmatrix} A & C \\ B & D \end{bmatrix}
+\begin{bmatrix} x_r \\ x_w \end{bmatrix}
+=
+\begin{bmatrix} r_r \\ r_w \end{bmatrix},
+\end{equation}
+with $A$ reservoir--reservoir ($3\times3$ blocks), $C$ reservoir rows and
+well columns ($3\times4$), $B$ well rows and reservoir columns ($4\times3$),
+and $D$ well--well ($4\times4$).  $D$ is block diagonal by well, since no
+well couples directly to another.  A standard well has a single
+$4\times4$ block; a multisegment well has an $n_{\text{seg}}\times
+n_{\text{seg}}$ block matrix following the segment tree.
+
+\begin{notebox}
+Some older notes write the upper-right block as $C^T$, because the well
+classes store $C$ with well rows.  The system solver code and this document
+use $C$ for the reservoir-row block as it appears in $S$.
+\end{notebox}
+
+\subsection{How well contributions reach the linear solver}
+\label{sec:wellcontrib}
+
+Eliminating $x_w = D^{-1}(r_w - Bx_r)$ gives the Schur-complement system
+\[
+  (A - C D^{-1} B)\,x_r = r_r - C D^{-1} r_w .
+\]
+OPM offers two ways to represent it, selected by
+\code{--matrix-add-well-contributions}:
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lYY}
+\toprule
+ & \code{=false} (operator) & \code{=true} (explicit) \\
+\midrule
+Stored matrix & $A$, original sparsity & $\hat A = A - CD^{-1}B$, fill-in between all cells of a well \\
+Right-hand side & $r_r - CD^{-1}r_w$ & same \\
+Krylov operator & \code{WellModelMatrixAdapter}: $Ax - CD^{-1}Bx$ per mat-vec & plain \code{MatrixAdapter} \\
+CPR sees & $A$ only & $\hat A$ \\
+\code{cprw} available & yes & no \\
+Well recovery & $x_w = D^{-1}(r_w - Bx_r)$ & same \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The cost of $D^{-1}$ depends on the well type:
+\begin{itemize}
+  \item \textbf{Standard well}: $D$ is one $4\times4$ block, inverted
+        densely once per Newton step (\code{invDuneD\_}).
+  \item \textbf{Multisegment well}: $D$ is factorized with UMFPACK
+        (\code{createSolver()}), and every use calls
+        \code{applyUMFPack()}, which also throws on NaN/Inf
+        (``singular D matrix'').  With \code{=false} this means one UMFPACK
+        solve per mat-vec per well, i.e.\ $2k+2$ solves per Newton step for
+        $k$ BiCGStab iterations; with \code{=true} it means
+        $4n_{\text{seg}}+2$ solves at assembly to build the dense $D^{-1}$.
+        UMFPACK needs \code{double}, so multisegment wells have no
+        \code{float} path.
+\end{itemize}
+
+\subsection{Simulation workflow}
+\label{sec:workflow}
+
+Figure~\ref{fig:workflow} shows how one run of \code{flow} goes from the
+input deck to the linear solve.  The deck is parsed once; the grid,
+transmissibilities and tables are built once; then a time loop over report
+steps runs adaptive substeps, each solved with Newton's method.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=3.5mm,
+  box/.style={draw, rounded corners=2pt, align=left, text width=9.0cm,
+              inner sep=4pt, font=\small},
+  side/.style={draw, rounded corners=2pt, align=left, text width=3.4cm,
+               inner sep=4pt, font=\small},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+]
+\node[box] (deck) {\textbf{Deck} (\code{.DATA}): opm-common parser builds
+  \code{EclipseState}, \code{Schedule}, \code{SummaryConfig}};
+\node[box, below=of deck] (grid) {\textbf{Grid and static data}:
+  \code{CpGrid} (corner point), MPI partition with overlap cells,
+  transmissibilities $T_{ij}$ (TPFA, NNCs, faults), pore volumes, PVT and
+  rock tables};
+\node[box, below=of grid] (time) {\textbf{Time loop} over report steps:
+  adaptive substeps; on a Newton or linear failure $\Delta t$ is chopped
+  and the substep retried};
+\node[box, below=9mm of time] (wpre) {(1) \textbf{Well pre-solve}
+  (\code{iterateWellEquations}): well-only Newton with the reservoir fixed};
+\node[box, below=of wpre] (asm) {(2) \textbf{Reservoir assembly}
+  (\code{TpfaLinearizer}, automatic differentiation): backward-Euler
+  accumulation, upwind TPFA fluxes, sources $\Rightarrow$ residual $r_r$
+  and block-CSR Jacobian $A$};
+\node[box, below=of asm] (wasm) {(3) \textbf{Well assembly}: $B$, $C$,
+  $D$ and $r_w$ for every well};
+\node[box, below=of wasm] (conv) {(4) \textbf{Convergence check}: CNV
+  (worst-cell scaled residual) and MB (global material balance) on $r_r$
+  (Section~\ref{sec:newton-convergence}), well residuals};
+\node[box, below=7mm of conv, fill=blue!5] (lin) {(5) \textbf{Linear
+  solve} $S\,\delta x = -r$ (Section~\ref{sec:krylov}):\\[1pt]
+  \code{--linear-solver} $\to$ property tree $\to$ \code{FlexibleSolver}
+  (outer Krylov solver with preconditioner $M^{-1}$)\\[1pt]
+  operator: (a) $A - CD^{-1}B$ applied on the fly, (b) $\hat A$ with the
+  wells added, or (c) the full $[A\;C;\,B\;D]$ for \mbox{\code{system\_cpr}}\\[1pt]
+  backend: CPU dune-istl, GPU \code{gpuistl}, or legacy \mbox{GpuBridge}};
+\node[box, below=of lin] (rec) {(6) \textbf{Well recovery}
+  $\delta x_w = D^{-1}(r_w - B\,\delta x_r)$ (paths a and b)};
+\node[box, below=of rec] (upd) {(7) \textbf{Update}: damped Newton step,
+  variable switching, recompute intensive quantities};
+\begin{scope}[on background layer]
+  \node[draw, dashed, rounded corners=4pt, fit=(wpre)(upd), inner sep=7pt,
+        label={[font=\small\itshape, anchor=south west]north west:Newton
+        iteration}] (newton) {};
+\end{scope}
+\node[side, right=11mm of conv] (acc) {\textbf{Converged}: accept the
+  substep, next $\Delta t$};
+\node[side, right=11mm of grid] (out) {\textbf{Output}: summary, restart,
+  PRT/DBG logs};
+\draw[arr] (deck) -- (grid);
+\draw[arr] (grid) -- (time);
+\draw[arr] (time) -- (wpre);
+\draw[arr] (wpre) -- (asm);
+\draw[arr] (asm) -- (wasm);
+\draw[arr] (wasm) -- (conv);
+\draw[arr] (conv) -- node[right, font=\small] {no} (lin);
+\draw[arr] (lin) -- (rec);
+\draw[arr] (rec) -- (upd);
+\draw[arr] (upd.west) -- ++(-5mm,0) |- (wpre.west);
+\draw[arr] (conv.east) -- node[above, pos=0.65, font=\small] {yes} (acc.west);
+\draw[arr] (acc.north) |- ([yshift=-1.5mm]time.east);
+\draw[arr] ([yshift=1.5mm]time.east) -- ++(4mm,0) |- (out.west);
+\end{tikzpicture}
+\caption{Workflow of one OPM Flow run, from the input deck to the linear
+  solve.  Paths (a)--(c) are described in Section~\ref{sec:wellcontrib}.}
+\label{fig:workflow}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Discretization and assembly.}  Cell-centred finite volumes
+        with two-point fluxes and backward Euler (Section~\ref{sec:background}).
+        Local residuals are evaluated with dense forward-mode automatic
+        differentiation (\code{DenseAd::Evaluation}); the derivatives become
+        the $3\times3$ Jacobian blocks of each cell and connection.
+  \item \textbf{Wells.}  Before each assembly, \code{iterateWellEquations}
+        solves the well equations with the reservoir state fixed, to a
+        tolerance of about $10^{-4}$.  The well blocks $B$, $C$, $D$ are then
+        assembled; standard wells invert $D$ densely, multisegment wells
+        factorize it with UMFPACK.
+  \item \textbf{Linear solve.}  \code{ISTLSolver} turns the
+        \code{--linear-solver} option (or a JSON file) into a property tree
+        (\code{setupPropertyTree}), optionally scales the system, and
+        \code{FlexibleSolver} builds the outer Krylov method and asks the
+        preconditioner factory for $M^{-1}$ by type name
+        (Section~\ref{sec:krylov}).  A failed linear solve chops the substep
+        unless \code{--linear-solver-ignore-convergence-failure} is set.
+  \item \textbf{Update.}  The Newton update is damped when the iteration
+        oscillates (relaxation down to $0.5$), primary variables switch with
+        the phase state, and intensive quantities (densities, mobilities,
+        $B_\alpha$) are recomputed before the next iteration.
+\end{itemize}
+
+\subsection{Extended models}
+
+Adding an energy equation grows the blocks to $4\times4$ (wells to
+$5\times5$).
+
+Compositional models are available only in the experimental executable
+\code{flowexp\_comp} (sources in \code{flowexperimental/comp/}), not in
+\code{flow} or \code{flow\_blackoil}.  One binary contains a variant for
+each component count listed in the CMake option
+\code{OPM\_COMPILE\_COMPONENTS} (default $2$--$10$), each with a water
+phase (\code{flowexp\_comp$N$.cpp}) and without one
+(\code{flowexp\_comp$N$\_2p.cpp}), giving $n_c$ or $n_c+1$ equations per
+cell.  Wells use a separate \code{CompWellModel}, not
+\code{BlackoilWellModel}: it adds no well unknowns to the global system and
+eliminates each well by a Schur complement with a dense $D^{-1}$, close to
+the \code{--matrix-add-well-contributions=false} path.  Aquifers and tracers
+are disabled (\code{EmptyModel}), and the thermal code is compiled out.
+Our \code{build.sh} builds only \code{flow\_blackoil}, so
+\code{flowexp\_comp} is not built in this workspace.
+
+The CPR coarse system stays scalar, so AMG cost does not grow with the
+number of components, but ILU/DILU block inversions scale with
+$n_{\text{eq}}^3$, and GMRES storage with $n_{\text{eq}}$.  The system
+solver currently supports only the three-equation black-oil model
+(Section~\ref{sec:limits}) and is not available in \code{flowexp\_comp}.
+
+% ===================================================================
+\section{Krylov Solvers and Preconditioners in Flow}
+\label{sec:krylov}
+% ===================================================================
+
+The lists in this section were checked against \code{opm-simulators}
+\code{master} (\code{aef93a97a}, 20 October 2026): the solver names in
+\code{FlexibleSolver\_impl.hpp}, the preconditioner registrations in
+\code{StandardPreconditioners\_\{serial,mpi,gpu\_serial,gpu\_mpi\}.hpp}, the
+presets in \code{setupPropertyTree.cpp} and the options in
+\code{FlowLinearSolverParameters.cpp}.
+
+\subsection{Selecting the solver}
+\label{sec:selectsolver}
+
+\begin{description}
+  \item[\code{--linear-solver}] a built-in preset or a \code{*.json} file.
+    Presets: \code{cprw} (default; \code{cpr} is an alias),
+    \code{cpr\_quasiimpes}, \code{cpr\_trueimpes},
+    \code{cpr\_trueimpesanalytic}, \code{amg}, \code{ilu0}, \code{dilu},
+    \code{isai} (an alias of ILU on the CPU), \code{umfpack}, \code{hypre},
+    \code{mixed-ilu0}, \code{mixed-dilu}, \code{legacy-mixed-ilu0},
+    \code{legacy-mixed-dilu}, \code{mixed-cprw}, \code{hybrid}
+    (experimental), and \code{system\_cpr}, \code{system\_cprw} (CPU only on
+    \code{master}).  If the deck requests CPR and the option is not given,
+    \code{cpr} is used.
+  \item[\code{--linear-solver-accelerator}] \code{cpu} (default) or
+    \code{gpu}.  With \code{gpu} and no \code{--linear-solver}, the default
+    becomes \code{cpr\_trueimpes}, because the well operator needed by
+    \code{cprw} is not on the GPU.
+  \item[\code{--accelerator-mode}] \code{none} (default), \code{cusparse},
+    \code{opencl}, \code{amgcl}, \code{rocalution}, \code{rocsparse}: the
+    older GpuBridge offload path, independent of the two options above.
+\end{description}
+
+\subsection{Outer solvers and preconditioning side}
+
+OPM builds its outer solvers from dune-istl in \code{FlexibleSolver\_impl.hpp}.
+Checked in dune-istl 2.9.0:
+
+\begin{center}
+\small
+\begin{tabular}{lccc}
+\toprule
+Solver & Side & Reported residual & Variable $M^{-1}$ allowed \\
+\midrule
+\code{gmres} (\code{RestartedGMResSolver}) & left  & $\lVert M^{-1}(b-Ax)\rVert$ & no  \\
+\code{flexgmres} (\code{RestartedFlexibleGMResSolver}) & right & $\lVert b-Ax\rVert$ & yes \\
+\code{bicgstab} (\code{BiCGSTABSolver}) & right & $\lVert b-Ax\rVert$ & no  \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+BiCGStab first applies the preconditioner, $y=M^{-1}p$ (never formed as a
+matrix; a \code{Dune::Preconditioner::apply} call), and then the operator
+$A$ to the result, $v=Ay$ (a \code{Dune::LinearOperator::apply} call; $A$
+is the coupled system or the well-eliminated reservoir operator, depending
+on the path).  It thus works with $AM^{-1}$ implicitly, keeps the true
+residual, and updates $x$ with the preconditioned vectors $y$, so it is
+right-preconditioned.  It is \emph{not} flexible: its $\rho,\alpha,\omega$
+recurrences assume the same linear $M^{-1}$ in every application.  It goes
+with GMRES on which preconditioners it accepts, and with FlexGMRES on the
+side and on the residual it reports.
+
+A preconditioner is \emph{fixed} if it is the same linear operator every
+time (ILU0, DILU, fixed-cycle AMG, a direct solve, a \code{loopsolver} that
+always does the same number of sweeps) and \emph{variable} if it contains a
+tolerance-terminated inner Krylov solve.  Only \code{flexgmres} is formally
+correct with a variable preconditioner.
+
+\begin{notebox}
+The two well-scaling notes (Section~\ref{sec:scaling}) say that BiCGStab
+tolerates variable preconditioners.  That is wrong; the verified statement
+above holds.
+\end{notebox}
+
+\subsection{Available outer solvers}
+
+The JSON key \code{"solver"} selects the outer method.  ``GPU'' means the
+native \code{gpuistl} path (\code{--linear-solver-accelerator=gpu}).
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lYcc}
+\toprule
+Name & Description & CPU & GPU \\
+\midrule
+\code{bicgstab} & dune-istl BiCGStab; right-preconditioned, not flexible,
+  two preconditioner applications per reported iteration; default for the
+  CPR family & \checkmark & \checkmark \\
+\code{gmres} & restarted GMRES; left-preconditioned; \code{restart} key,
+  15 when absent & \checkmark & \checkmark \\
+\code{flexgmres} & flexible GMRES; right-preconditioned, tolerates a
+  variable $M^{-1}$ & \checkmark & -- \\
+\code{cg} & conjugate gradients (symmetric positive definite systems; not
+  for reservoir Jacobians) & \checkmark & \checkmark \\
+\code{loopsolver} & repeated preconditioner sweeps without Krylov
+  acceleration (stationary iteration) & \checkmark & \checkmark \\
+\code{umfpack} & SuiteSparse sparse direct solver, \code{double} only &
+  \checkmark & -- \\
+\code{preconditioner2inverseoperator} & uses one preconditioner application
+  as the solver & \checkmark & \checkmark \\
+\code{mixed-bicgstab}, \code{mixed-legacy} & mixed-precision BiCGStab:
+  \code{float} preconditioner inside a \code{double} outer iteration &
+  \checkmark & -- \\
+\code{gpubicgstab} & CPU matrix, BiCGStab run on the GPU through
+  \code{gpuistl::SolverAdapter} (CUDA/HIP builds) & \checkmark & -- \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Iteration counting and OPM defaults}
+
+\code{Dune::BiCGSTABSolver} applies the preconditioner twice per reported
+iteration, so \code{maxiter}$=N$ allows $2N$ applies against $N$ for GMRES.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lY}
+\toprule
+Setting & Default \\
+\midrule
+Outer solver & BiCGStab (\code{--use-gmres=false}) \\
+\code{--linear-solver-maxiter} & 200, but 20 (\code{cprDefaultMaxIter}) for
+  \code{cpr*}, \code{cprw}, \code{mixed-cprw}, \code{system\_cpr},
+  \code{system\_cprw} unless set by the user \\
+Reduction (\code{tol}) & 0.01; 0.005 for the CPR family \\
+\code{--linear-solver-restart} & 40, but never written into the property
+  tree, so \code{FlexibleSolver} falls back to restart 15 (possibly an
+  upstream bug) \\
+JSON file & overrides all of the above; missing keys fall back to
+  \code{FlexibleSolver} defaults: maxiter 200, tol $10^{-2}$, restart 15.
+  Unknown keys are silently ignored. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Preconditioners}
+
+\begin{description}
+  \item[ILU0] block incomplete LU with the sparsity of $A$, dense $3\times3$
+    pivot inversions.
+  \item[DILU] modifies only the diagonal blocks,
+    $\tilde D_i = A_{ii} - \sum_{j<i} A_{ij}\tilde D_j^{-1}A_{ji}$, and applies
+    $(\tilde D + L)\tilde D^{-1}(\tilde D + U)$; cheaper and more parallel
+    than ILU0.
+  \item[CPR] two-level: restrict with weights $w_i$
+    (quasi-IMPES $w_i = A_{ii}^{-T}e_p$, or true-IMPES from PVT data), solve
+    the scalar pressure system $(A_p)_{ij} = w_i^T A_{ij} e_p$ with AMG,
+    prolong into the pressure component, and smooth on the full system.  In
+    OPM it is \code{OwningTwoLevelPreconditioner} with
+    \code{PressureTransferPolicy}; each apply does pre-smoothing,
+    restriction, coarse solve, prolongation and post-smoothing
+    (\code{TwoLevelMethodCpr::apply}).
+  \item[CPRW] CPR with one bottom-hole-pressure unknown per well added to
+    the coarse system (requires \code{--matrix-add-well-contributions=false});
+    this is OPM's default solver.
+\end{description}
+
+\subsection{Available preconditioners}
+\label{sec:preclist}
+
+The JSON key \code{"preconditioner.type"} selects $M^{-1}$.
+
+\needspace{14\baselineskip}
+\paragraph{CPU (dune-istl matrices).}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.6cm}Y}
+\toprule
+Name & Description \\
+\midrule
+\code{ilu0}, \code{paroverilu0} & OPM's parallel overlapping ILU(0), with
+  MILU variants and red-black or sphere reordering \\
+\code{ilun} & ILU($n$) with fill level $n$ \\
+\code{duneilu} & dune-istl's own ILU \\
+\code{dilu} & diagonal ILU (above); parallelized by graph colouring \\
+\code{jac}, \code{gs}, \code{sor}, \code{ssor} & block Jacobi,
+  Gauss--Seidel, SOR, symmetric SOR \\
+\code{amg}, \code{kamg}, \code{famg} & dune-istl aggregation AMG, its
+  K-cycle variant, and fast AMG \\
+\code{hypre} & Hypre BoomerAMG (on the GPU if Hypre was built with
+  CUDA/HIP; Section~\ref{sec:hypre}) \\
+\code{amgx} & NVIDIA AMGX \\
+\code{cpr}, \code{cprw} & two-level CPR (above); \code{cprw} adds the
+  bottom-hole pressures to the pressure system \\
+\code{cprt} & CPR with a transposed pressure restriction (true-IMPES
+  variant) \\
+\code{mixed-ilu0}, \code{mixed-dilu}, \code{legacy-mixed-*} & ILU(0) or
+  DILU with factors stored in \code{float} \\
+\code{gpuilu0}, \code{gpudilu}, \code{gpujac}, \code{opmgpuilu0},
+  \code{*float} & GPU preconditioners used from the CPU path; the matrix is
+  copied to the device at each update \\
+\code{system\_cpr}, \code{system\_cprw} & coupled reservoir--well
+  preconditioner from a separate system factory
+  (Sections~\ref{sec:algorithm} and~\ref{sec:cpu}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+With MPI the set is smaller: \code{amg}, \code{cpr}, \code{cprw},
+\code{cprt}, the ILU and DILU variants, the relaxation methods, the mixed
+variants and the GPU ones.  \code{hypre}, \code{kamg}, \code{famg} and
+\code{amgx} are serial only.
+
+\needspace{10\baselineskip}
+\paragraph{GPU, native (\code{gpuistl}, CUDA or HIP).}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.6cm}Y}
+\toprule
+Name & Description \\
+\midrule
+\code{ilu0} & block ILU(0) through cuSPARSE or rocSPARSE
+  (\code{GpuSeqILU0}) \\
+\code{opmilu0} & OPM's own level-scheduled ILU(0) kernels
+  (\code{OpmGpuILU0}) \\
+\code{dilu} & DILU with graph colouring (\code{GpuDILU}) \\
+\code{jac} & block Jacobi (\code{GpuJac}) \\
+\code{cpr}, \code{cprt} & CPR with a GPU smoother and a GPU AMG coarse
+  solver: AMGX if available, else Hypre on the GPU
+  (\code{setupGpuAmgBackend}); no well operator \\
+\code{amgx}, \code{hypre} & stand-alone GPU AMG \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+With MPI on the GPU only \code{ilu0}, \code{opmilu0}, \code{dilu} and
+\code{jac} are registered.  \code{system\_cpr} on the GPU exists only on the
+branch \code{pr/gpu-system-solver} (Section~\ref{sec:gpu}).
+
+\paragraph{Block sizes above $3\times3$.}
+The well matrix $D$ has $4\times4$ blocks, and of the native GPU
+preconditioners only \code{ilu0} handles them:
+\begin{itemize}
+\item \code{dilu} and \code{jac} throw (``Inverting diagonal is not
+  implemented for blocksizes > 3'').
+\item \code{opmilu0} inverts its diagonal blocks with \code{invBlockInPlace},
+  which implements sizes 1--3 only and does nothing otherwise.  On master it
+  therefore gives wrong results for larger blocks without an error.  On the
+  branch \code{pr/gpu-system-well-solve} (commit \code{38c40c397}) the
+  factorization throws instead.
+\item \code{ilu0} (\code{bsrilu02}/\code{bsrsv2}) accepts any block size, but
+  it \emph{does not pivot inside a block}.  OPM's well blocks can have zero
+  diagonal entries: the block of a rate-controlled injector in SPE1CASE1 has
+  $D(0,0)=0$, with the control equation $[1\;0\;0\;0]$ as its last row.  The
+  plain factorization stops with ``structural zero''.  The device well solve
+  on \code{pr/gpu-system-well-solve} avoids this by reordering the rows of each
+  block row on the host before uploading (see
+  \code{gpu\_system\_cpr\_device\_well\_solve.tex}).  Its default, the
+  cyclic reduction solver (Section~\ref{sec:gpuwell}), inverts the
+  $4\times4$ pivot blocks on the host with pivoting and needs no reordering.
+\end{itemize}
+The CPU paths are not affected: the Dune block inversion used by the CPU
+ILU(0) and DILU pivots, and UMFPACK pivots.
+
+\paragraph{Legacy GPU offload (GpuBridge, \code{--accelerator-mode}).}
+Each backend runs its own BiCGStab with built-in preconditioners, serial
+only, with the well contributions copied to the device:
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lY}
+\toprule
+Mode & Solver and preconditioners \\
+\midrule
+\code{cusparse} & CUDA BiCGStab with ILU(0) \\
+\code{opencl} & OpenCL BiCGStab with BILU0, BISAI (approximate inverse)
+  or CPR; optional Chow--Patel ILU \\
+\code{rocsparse} & AMD BiCGStab with BILU0 or CPR \\
+\code{rocalution} & AMD rocALUTION BiCGStab with ILU(0) \\
+\code{amgcl} & AMGCL library (CPU, CUDA or VexCL backends) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Newton versus linear iteration counts}
+
+The total number of linear iterations can be smaller than the number of
+Newton iterations.  A Krylov solve reports zero iterations when its initial
+residual already meets the tolerance, which happens when Newton is damped
+(relaxation down to 0.5 on oscillation), when the preconditioner is nearly
+exact, or when the difficulty is in the well equations.  On Norne with
+BiCGStab and \code{system\_cpr} (DILU, UMFPACK) an early run had 3549 Newton
+and 2039 linear iterations.  This points at the nonlinear solver, not at a
+loose linear tolerance; the test is whether a tighter tolerance reduces the
+Newton count.
+
+% ===================================================================
+\section{The \texttt{system\_cpr} Algorithm}
+\label{sec:algorithm}
+% ===================================================================
+
+\subsection{Idea}
+
+The classic \code{cprw} path solves for $x_r$ only, with the Schur
+complement applied matrix-free.  \code{system\_cpr} runs a Krylov method on
+the full system~\eqref{eq:system}: the operator is a plain product with $S$,
+and the preconditioner decides how the wells are treated.  This lets the
+well block have its own, freely configurable solver (direct or iterative),
+and keeps a full CPR with AMG for the reservoir.
+
+\paragraph{Right-hand side.}
+With \code{--matrix-add-well-contributions=false} the well model already
+folds the well residual into the reservoir residual during linearization
+(\code{WellConnectionAuxiliaryModule::linearizeSingleWell} calls
+\code{well->apply(r)}).  \code{ISTLSolverSystem} therefore solves
+\[
+S\begin{bmatrix} x_r\\ x_w\end{bmatrix} = \begin{bmatrix} r_r - CD^{-1}r_w\\ 0\end{bmatrix},
+\]
+whose reservoir part is the same as that of~\eqref{eq:system}.  Only $x_r$
+is returned; the well model recovers the well update afterwards
+(\code{recoverWellSolutionAndUpdateWellState}), as on the classic path.
+
+\begin{notebox}
+The April note \code{well\_contributions\_paths.tex} says the system solver
+bypasses \code{apply(r)} and needs no recovery step, and selects it with
+\code{--use-system-solver=true}.  That described an earlier version.
+Upstream (checked at \code{53c7ceab9}) works as described above, and the
+\code{UseSystemSolver} parameter was removed in the June rebase; the solver
+is selected with \code{--linear-solver=system\_cpr}.
+\end{notebox}
+
+\subsection{Sub-solvers and one application}
+
+Three sub-solvers, each a \code{Dune::FlexibleSolver} with its own JSON
+sub-tree:
+\begin{center}
+\small
+\begin{tabular}{lll}
+\toprule
+Symbol & JSON sub-tree & Acts on \\
+\midrule
+$M_{\text{cpr}}^{-1}$ & \code{reservoir\_solver} & $A$ (must use the \code{cpr} preconditioner) \\
+$M_{s}^{-1}$          & \code{reservoir\_smoother} & $A$ \\
+$M_{w}^{-1}$          & \code{well\_solver} & $D$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Given a defect $d=(d_r,d_w)$, \code{SystemPreconditioner::apply} sets the
+working residuals $(\rho_r,\rho_w)=(d_r,d_w)$ and computes $v=(v_r,v_w)$:
+
+\paragraph{Stage 1, pressure.}
+$\delta_r^{(1)} = M_{\text{cpr}}^{-1}\rho_r$, $v_r=\delta_r^{(1)}$,
+$\rho_r \mathrel{-}= A\delta_r^{(1)}$, $\rho_w \mathrel{-}= B\delta_r^{(1)}$.
+
+\paragraph{Stage 2, well solve then reservoir smoothing.}
+$\delta_w^{(1)} = M_w^{-1}\rho_w$, $v_w = \delta_w^{(1)}$,
+$\rho_r \mathrel{-}= C\delta_w^{(1)}$, $\rho_w \mathrel{-}= D\delta_w^{(1)}$;
+then $\delta_r^{(2)} = M_s^{-1}\rho_r$, $v_r \mathrel{+}= \delta_r^{(2)}$,
+$\rho_w \mathrel{-}= B\delta_r^{(2)}$.
+
+\paragraph{Stage 3, final well solve.}
+$\delta_w^{(2)} = M_w^{-1}\rho_w$, $v_w \mathrel{+}= \delta_w^{(2)}$.
+
+\subsection{Interpretation}
+
+The stages are a multiplicative (block Gauss--Seidel-like) composition of a
+reservoir pressure correction and a well-eliminated smoothing step.  With
+an exact well solve ($M_w^{-1}=D^{-1}$, UMFPACK), after the first well solve
+$\rho_w=0$ and $\rho_r = \rho_r^{(1)} - CD^{-1}\rho_w^{(1)}$, the residual of
+the Schur-complement system.  The smoother is applied to it using $A$'s
+factorization, not the Schur complement's.  The last well solve gives
+$\delta_w^{(2)} = -D^{-1}B\delta_r^{(2)}$, so $v_w$ is exactly the
+back-substitution for the reservoir correction.  Stages~2 and~3 are one
+smoothed step on the Schur complement with the wells eliminated exactly.
+The pressure stage sees only $A$; \code{system\_cprw} adds the wells to it.
+
+\subsection{Stationarity}
+
+If every sub-solver is a fixed operator, so is the preconditioner, and
+\code{bicgstab} or \code{gmres} may be used.  The built-in configuration
+satisfies this (\code{preconditioner2inverseoperator}, \code{loopsolver}
+with \code{maxiter 1}, UMFPACK).  \code{validateSystemCPRTree} rejects a
+Krylov well solver unless the outer solver is \code{flexgmres}.  A
+\code{loopsolver} well solver can also stop early on its tolerance and is
+not checked; with a fixed sweep count set \code{"tol": "1e-30"}.
+
+The built-in configuration sets CPR \code{pre\_smooth = post\_smooth = 0}, so
+the reservoir solver is only the pressure correction and all smoothing comes
+from the separate reservoir smoother.
+
+\subsection{CPRW pressure stage (\texttt{system\_cprw})}
+\label{sec:cprw}
+
+With \code{reservoir\_solver.preconditioner.add\_wells = true}
+(\code{--linear-solver=system\_cprw}), stage~1 is done by
+\code{SystemCprwPressureStage} on the full matrix, and the reservoir CPR
+solver is not built.  It forms a scalar system of size
+$N_{\text{res}}+n_{\text{wells}}$:
+\begin{gather*}
+S_p = R\,S\,P,\\
+R = \operatorname{blockdiag}\bigl(w_0^T;\ \textstyle\sum_{b\in j} w_1[b]^T\bigr),\qquad
+P = \operatorname{blockdiag}\bigl(e_p;\ e_q \text{ on the blocks of well } j\bigr).
+\end{gather*}
+Each well contributes one coarse unknown; summing over all blocks
+(segments) of a well is the Galerkin column of a prolongation that sets all
+its segment pressures equal.  Taking only the top segment makes the coarse
+system much weaker for multisegment wells.  The coarse solver comes from
+\code{reservoir\_solver.preconditioner.coarsesolver} (AMG by default).
+
+\begin{center}
+\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{3.9cm}>{\raggedright\arraybackslash}p{7.6cm}>{\raggedright\arraybackslash}p{2.4cm}}
+\toprule
+Option (\code{preconditioner.}) & Values & Built-in \\
+\midrule
+\code{well\_weight\_type} & \code{cellavg} (mean reservoir weight of the
+  perforated cells, 0 on the control equation; classic CPRW),
+  \code{cellblockavg}, \code{quasiimpes} ($D_{bb}^{-T}e_q$, unit max norm),
+  \code{unit} & \code{cellavg} \\
+\code{well\_transfer} & \code{full}, \code{no\_prolongation},
+  \code{classic} (no well restriction or prolongation, as
+  \code{PressureBhpTransferPolicy}) & \code{classic} \\
+\code{well\_coarse\_diagonal} & \code{contract\_d}, \code{row\_sum},
+  \code{auto} (\code{contract\_d} for single-block wells, else
+  \code{row\_sum}; classic CPRW) & \code{contract\_d} \\
+\code{well\_identity\_on\_pressure\_control} & \code{true}: wells on
+  bhp/thp control get $\delta p_j = 0$ & \code{true} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+With \code{well\_transfer = classic} this is the same pressure system as the
+classic \code{cprw} path.  The defaults were chosen on Norne with every well
+converted to one segment per connection (total linear iterations: e.g.\
+\code{cellavg} 2569 vs \code{cellblockavg} 2604, \code{contract\_d} 2569 vs
+\code{row\_sum} 2580).  When a JSON file omits
+\code{well\_identity\_on\_pressure\_control} it falls back to \code{false},
+unlike the built-in setup.  The CPRW stage is CPU only.
+
+\subsection{Stage 0 (branch \texttt{pr/system-cpr-stage0})}
+
+The optional \code{leading\_well\_solve} applies the well solver before the
+pressure stage, so the reservoir stages see $r_r - CD^{-1}r_w$:
+$M_{\text{on}} = E_0 + M_{\text{off}}(I - SE_0)$.  Flow already makes the
+wells consistent before assembly (\code{iterateWellEquations}, tolerance
+$10^{-4}$) and after the solve (well recovery), but the preconditioner is
+applied to every Krylov vector, whose well parts are not small, so whether
+stage~0 helps is an empirical question.  The benchmarks
+(Section~\ref{sec:bench}) found no gain on any model and a cost of
+0.3--0.8\,\% per step (CPU) and 1--3.4\,\% (GPU).  If kept, it should stay
+off by default and does not justify its own PR.
+
+% ===================================================================
+\section{CPU Implementation (upstream)}
+\label{sec:cpu}
+% ===================================================================
+
+Upstream \code{opm-simulators} contains the system solver since PR~\#7111
+and the CPRW stage since PR~\#7278 (checked at \code{53c7ceab9},
+24~October~2026).
+
+\subsection{Files}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{5.6cm}Y}
+\toprule
+File (\code{opm/simulators/linalg/system/}) & Content \\
+\midrule
+\code{SystemTypes.hpp} & block and vector types, \code{WellDofLayout}, \code{SystemMatrix} \\
+\code{SystemPreconditioner.hpp/.cpp} & the three-stage preconditioner, instantiations \\
+\code{SystemCprwPressureStage.hpp} & CPRW pressure stage \\
+\code{SystemPreconditioner\-Factory.hpp/.cpp} & system operators, \code{system\_cpr} registration \\
+\code{ISTLSolverSystem.hpp} & the linear solver class \\
+\code{WellMatrixMerger.hpp/.cpp} & merging per-well blocks, structure cache \\
+\code{MultiComm.hpp} & communicator for the coupled vector (MPI) \\
+\code{README.md} & choice of the CPRW defaults \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Outside the directory: \code{setupPropertyTree.cpp} (built-in
+configuration, validation), \code{ISTLSolverRuntimeOptionProxy.hpp}
+(solver selection), and \code{addBCDMatrix} in the well classes.
+
+\subsection{Data types}
+
+\code{SystemVector} is a \code{Dune::MultiTypeBlockVector<ResVector,
+WellVector>} (\code{v[\_0]}, \code{v[\_1]}).  \code{SystemMatrix} is a
+non-owning view: four \code{const} pointers \code{A}, \code{C}, \code{B},
+\code{D}, plus an optional \code{WellDofLayout} for the CPRW stage.  It
+provides \code{mv}, \code{umv}, \code{usmv}, \code{N()}, \code{M()} and
+sub-block access, enough for \code{Dune::MatrixAdapter} and
+\code{OverlappingSchwarzOperator}.  \code{numResDofs = 3} and
+\code{numWellDofs = 4} are compile-time constants.  \code{WellDofLayout}
+holds the per-well block offsets, the well pressure variable index (3) and
+pressure-control flags.
+
+\subsection{\texttt{WellMatrixMerger}}
+
+\code{BlackoilWellModel::addBCDMatrix} collects each well's $B_j$, $C_j$,
+$D_j$ and its perforated cells.  \code{WellMatrixMerger} places the $D_j$
+along the diagonal, maps $B_j$ and $C_j$ local perforation indices to global
+cells, and keeps each well's sparsity.  \code{buildStructure()} caches the
+exact patterns; comparing patterns, not sizes, matters for multisegment
+wells.  If \code{hasSameStructure()}, \code{updateValues()} rewrites values
+without reallocating.
+
+\subsection{\texttt{SystemPreconditioner}}
+
+One template, \code{SystemPreconditioner<Scalar, ResOp, ResComm>}, serves
+the sequential and parallel cases; the constructors are selected with
+\code{requires(!isParallel)} and \code{requires(isParallel)}.
+\code{initSubSolvers} builds the reservoir operator, the smoother, either
+the CPR solver or the CPRW stage, and the well solver on a
+\code{MatrixAdapter} over $D$ (without weights).  Sub-solvers may overwrite
+their right-hand side, so each is called on a copy.  In parallel,
+\code{copyOwnerToAll} makes the reservoir residual consistent before each
+reservoir sub-solve.
+
+\begin{itemize}
+  \item \code{update()}: new matrix values, same well structure; updates
+        CPR (weights, coarse matrix, AMG) or the CPRW stage, the smoother,
+        and the well solver (e.g.\ new UMFPACK factorization).
+  \item \code{updateForChangedWellStructure()}: wells opened, closed or
+        changed pattern; rebuilds the well solver and CPRW coarse structure
+        and resizes work vectors.
+  \item \code{hasPerfectUpdate()} is \code{true}.
+\end{itemize}
+
+\subsection{\texttt{ISTLSolverSystem}}
+
+Derives from \code{ISTLSolver} and reuses its matrix, communication, CPR
+weight calculators and convergence check; \code{static\_assert(numEq == 3)}.
+\code{prepare()} collects the well blocks, builds the \code{WellDofLayout},
+compares the well structure with the cache (in parallel as a global
+\code{max}, because creating and updating involve different collectives),
+then builds or updates.  The system weights calculator wraps the reservoir
+one (\code{trueimpes}, \code{quasiimpes}, \code{trueimpesanalytic}) and adds
+the well weights, recomputed each call.  Sequential runs use
+\code{Dune::MatrixAdapter<SystemMatrix, SystemVector, SystemVector>};
+parallel runs an \code{OverlappingSchwarzOperator} with
+\code{SystemComm = MultiCommunicator<OwnerOverlapCopyCommunication,
+JacComm>}.  Wells are rank local and their part of the vector has no
+overlap; \code{JacComm} sums dot products over ranks.  With
+\code{verbosity > 10} the reservoir system and CPRW coarse system are
+written in Matrix Market format.
+
+\subsection{Configuration}
+
+\begin{lstlisting}[style=plain]
+flow CASE.DATA --linear-solver=system_cpr --matrix-add-well-contributions=false
+\end{lstlisting}
+
+\code{ISTLSolverRuntimeOptionProxy} creates \code{ISTLSolverSystem} for
+\code{system\_cpr}, \code{system\_cprw}, or a JSON file whose
+\code{preconditioner.type} is \code{system\_cpr}, and requires the CPU
+accelerator, three equations and well contributions out of the matrix.
+
+\begin{lstlisting}[style=plain,caption={Built-in \code{system\_cpr} (\code{system\_cprw} sets \code{add\_wells} to \code{true})}]
+{
+  "maxiter": 20, "tol": 0.005, "solver": "bicgstab",
+  "preconditioner": {
+    "type": "system_cpr",
+    "well_weight_type": "cellavg", "well_transfer": "classic",
+    "well_identity_on_pressure_control": "true",
+    "well_coarse_diagonal": "contract_d",
+    "reservoir_smoother": {
+      "maxiter": 1, "solver": "preconditioner2inverseoperator",
+      "preconditioner": { "type": "paroverilu0", "relaxation": 1.0 } },
+    "reservoir_solver": {
+      "maxiter": 1, "solver": "preconditioner2inverseoperator",
+      "preconditioner": {
+        "type": "cpr", "weight_type": "trueimpes", "add_wells": "false",
+        "pre_smooth": 0, "post_smooth": 0,
+        "finesmoother": { "type": "jac" },
+        "coarsesolver": { "maxiter": 1, "tol": 0.1, "solver": "loopsolver",
+                          "preconditioner": { "type": "amg" } } } },
+    "well_solver": { "maxiter": 1, "solver": "umfpack" }
+  }
+}
+\end{lstlisting}
+
+The outer solver is \code{gmres} with \code{newton\_use\_gmres}.  The CPR
+fine smoother is \code{jac} only because it is never applied.
+\code{setupDuneAMG} fills in \code{alpha 0.333}, \code{coarsenTarget 1200},
+one ILU0 pre/post-smoothing step and \code{maxlevel 15}.
+
+\code{validateSystemCPRTree} checks that the three sub-trees exist, that the
+reservoir solver uses \code{cpr}, that CPRW option values are valid, and
+that a Krylov well solver is only used with \code{flexgmres}.
+
+\subsection{Tests}
+
+\code{test\_WellMatrixMerger} (merging, value update, structure-change
+detection), \code{test\_SystemCprwPressureStage} ($S_p=RSP$, transfer modes,
+pressure-controlled wells, regularized zero diagonals, no wells) and
+\code{test\_setuppropertytree} (JSON validation, rejection of
+\code{--matrix-add-well-contributions=true}).  No regression test runs a full
+simulation with \code{system\_cpr}.
+
+\subsection{Limitations}
+\label{sec:limits}
+
+\begin{itemize}
+  \item Three-equation black-oil only (no energy, polymer molecular weight,
+        solvent, \ldots).
+  \item Well contributions must stay out of the matrix.
+  \item CPU only upstream (GPU in the PR branch, Section~\ref{sec:gpu}).
+  \item Full setup at every linearization (AMG hierarchy, well
+        factorization); no reuse option.
+  \item Stationarity is not checked for a \code{loopsolver} well solver.
+\end{itemize}
+
+\subsection{Adding another system preconditioner}
+
+From \code{new\_system\_solver\_guide.tex}: write a class derived from
+\code{PreconditionerWithUpdate<SystemVector, SystemVector>} with
+\code{apply()}, \code{update()} and \code{category()}; register it with
+\code{addCreator()} for every operator/communicator combination
+(\code{SystemSeqOp}+\code{SequentialInformation},
+\code{SystemParOp}+\code{SequentialInformation},
+\code{SystemParOp}+\code{SystemComm}); add a default builder in
+\code{setupPropertyTree.cpp}; add explicit instantiations; write a JSON file.
+Matrix assembly, well extraction, the outer solver and well recovery need no
+changes.  Common mistakes:
+\begin{itemize}
+  \item an \code{update()} that misses a sub-solver (converges in the first
+        step, diverges later);
+  \item a missing off-diagonal residual update after a sub-solve;
+  \item no \code{copyOwnerToAll} before reservoir sub-solves in MPI runs;
+  \item passing the full system weights to a reservoir sub-solver instead
+        of their reservoir part;
+  \item a JSON \code{type} that does not match the registered name exactly.
+\end{itemize}
+
+% ===================================================================
+\section{GPU Backend (\texttt{pr/gpu-system-solver})}
+\label{sec:gpu}
+% ===================================================================
+
+\subsection{Design: backend traits, not a second class}
+
+The OPM GPU porting guide's golden rule is ``edit, do not duplicate''.  The
+PR edits \code{SystemPreconditioner.hpp} and \code{SystemTypes.hpp} in place
+and adds a trailing \code{Backend} parameter to \code{SystemPreconditioner}
+and a trailing \code{Blocks} parameter to \code{SystemMatrix}, both
+defaulting to the CPU types, so upstream spellings and instantiations are
+unchanged.  \code{GpuSystemPreconditioner} and \code{GpuSystemMatrix} are
+aliases with GPU traits.  The guide's \code{Storage}/\code{GpuView} pattern
+does not fit: the preconditioner is a host-side orchestrator whose CPU/GPU
+differences are types, sub-solver construction and a few vector
+operations, and it never runs in a kernel.  The vector operations differ in
+how the reservoir and well parts are accessed (\code{v[\_0]}/\code{v[\_1]}
+of a \code{MultiTypeBlockVector} on the CPU, \code{v.res}/\code{v.well} on
+the GPU) and sized (in blocks on the CPU, in scalars for the flat
+\code{GpuVector}), in guards that skip the empty well vectors of a run
+without open wells (\code{setZero}, \code{add}, \code{mmv}, which calls
+\code{usmv(-1, x, y)} on the GPU), and in the host copies of the well solve
+(\code{copyToHost}/\code{copyFromHost} in \code{applyWellSolver}).
+
+\begin{lstlisting}
+template <class Scalar, class ResOp,
+          class ResComm = Dune::Amg::SequentialInformation,
+          class Backend = CpuSystemBackend<Scalar, ResOp, ResComm>>
+class SystemPreconditioner
+    : public Dune::PreconditionerWithUpdate<typename Backend::SysVector,
+                                            typename Backend::SysVector>;
+\end{lstlisting}
+
+Both backends provide \code{isGpu}, \code{isParallel},
+\code{hasPerfectUpdate} (\code{false} on GPU), the matrix, vector, work
+vector and sub-solver types, \code{res(v)}/\code{well(v)},
+\code{resize}, \code{setZero}, \code{add}, \code{mmv}, \code{cpuWellMatrix}
+and \code{updateResSolver}.  Branches use \code{if constexpr}; GPU-only
+members are \code{ConditionalStorage<isGpu, \ldots>}.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lY}
+\toprule
+Commit & Content \\
+\midrule
+\code{c20ef65e6} & \code{OPM\_HOST\_DEVICE} on \code{GroupStateHelper::wellState()} (hipcc as C++ compiler) \\
+\code{c16a908f3} & non-square \code{GpuSparseMatrixGeneric} (scalar CSR only) \\
+\code{4bda724a7} & backend traits, \code{CpuSystemBackend.hpp}; pure CPU refactoring \\
+\code{80b40b231} & GPU types, traits, solver, registration, defaults, selection, test \\
+\bottomrule
+\end{tabularx}
+\end{center}
+19 files, $+1830/-233$ lines, on top of upstream \code{53c7ceab9}.
+
+\subsection{Implementation choices}
+
+\begin{itemize}
+  \item \textbf{System vector}: \code{MultiTypeBlockVector} cannot hold
+        \code{GpuVector}s; \code{GpuSystemVector} is a pair of flat device
+        vectors with the operations Dune's Krylov solvers need and the same
+        \code{operator[]}, so one \code{SystemMatrix} serves both backends.
+  \item \textbf{Matrices}: $A$ is a \code{GpuSparseMatrixWrapper} (BSR,
+        $3\times3$), values updated in place.  $B$, $C$, $D$ are
+        \code{GpuSparseMatrixGeneric} in scalar CSR, because BSR cannot hold
+        $4\times3$/$3\times4$ blocks (cuSPARSE would silently read out of
+        bounds) and because they are empty when no well is open.
+        \code{updateScalarGpuMatrix} refreshes values when the pattern is
+        unchanged.
+  \item \textbf{No open wells}: \code{SystemMatrix} skips the well
+        products when \code{x[\_1].dim() == 0}; vector operations and the
+        well solve skip empty vectors.
+  \item \textbf{Well solve on the host}: $D$ is small and UMFPACK has no
+        GPU version, so the well sub-solver is a CPU \code{FlexibleSolver}
+        on a host copy of $D$ (\code{hostD}); each call copies the
+        right-hand side down and the correction up.  On the follow-up
+        branch the GPU default is a device well solve by block cyclic
+        reduction (Section~\ref{sec:gpuwell}).
+  \item \textbf{Reservoir sub-solvers}: \code{FlexibleSolverWrapper} on
+        \code{*S\_.A} with \code{forceSerial}; it gained an instantiation
+        for \code{Dune::Communication<int>}.  \code{quasiimpes} weights are
+        computed on the GPU, \code{trueimpes} on the CPU and uploaded.
+  \item \textbf{Built-in GPU defaults}: \code{dilu} smoother and
+        \code{setupGpuAmgBackend} (Hypre or AMGX) for the coarse solve,
+        since \code{paroverilu0} and Dune AMG are CPU only.
+  \item \textbf{\code{ISTLSolverGPUSystem}}: merges the well blocks, uploads
+        (values only when the structure is unchanged), creates, updates or
+        rebuilds the solver, solves, and copies $x_r$ back.  Selected for
+        \code{system\_cpr} with \code{--linear-solver-accelerator=gpu}.
+\end{itemize}
+
+\subsection{Validation}
+
+Same JSON on both backends (DILU smoother, CPR with ILU0 or Hypre coarse
+solve, UMFPACK well solver), HIP build, ROCm 7.1.1, gfx1100:
+
+\begin{center}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Case & Coarse & Newton CPU/GPU & Linear CPU/GPU & Lin.\ solve CPU/GPU \\
+\midrule
+SPE1CASE1 & ILU0 & 368 / 366 & 1543 / 1554 & \\
+SPE1CASE2\_NOWELLS & ILU0 & 16 / 16 & 33 / 33 & \\
+NORNE\_ATW2013 & ILU0 & 2092 / 2104 & 19701 / 19885 & 564\,s / 326\,s \\
+SPE1CASE1 & Hypre & 330 / 326 & 533 / 529 & \\
+NORNE\_ATW2013 & Hypre & 1480 / 1468 & 3684 / 3604 & 198\,s / 165\,s \\
+\bottomrule
+\end{tabular}
+\end{center}
+Iteration counts agree within about 1\,\%.  Unit tests
+(\code{test\_GpuSystemTypes}: non-square scalar matrices, \code{SystemMatrix}
+over GPU vs CPU blocks, no wells) pass; CUDA was not built.
+
+\subsection{Limitations}
+
+\begin{itemize}
+  \item \code{add\_wells}/\code{system\_cprw} throws on the GPU (needs
+        \code{SystemCprwPressureStage} on device matrices).
+  \item MPI runs are rejected; \code{flexgmres} is not available for GPU
+        operators.
+  \item \code{HyprePreconditioner::update()} rebuilds BoomerAMG at every
+        linearization.
+\end{itemize}
+
+\subsection{Device well solve (\texttt{pr/gpu-system-well-solve})}
+\label{sec:gpuwell}
+
+The follow-up branch \code{pr/gpu-system-well-solve} (on top of
+\code{80b40b231}, December 2026, three commits, not pushed) runs the well
+solve on the device, first with the existing GPU block ILU0 and then with a
+new block cyclic reduction solver, which is now the GPU default.  Details
+are in \code{gpu\_system\_cpr\_device\_well\_solve.tex}.
+
+\paragraph{ILU0 path (commit \code{2c7c9f0e1}).}
+\begin{itemize}
+  \item \textbf{Selection}: \code{well\_solver.solver = umfpack} keeps the
+        host path, \code{cyclic\_reduction} selects the solver below, and
+        any other value runs the ILU0 path on the device.  There is no GPU
+        sparse direct solver, and a Krylov well solver would need
+        \code{flexgmres}, which the GPU lacks, so the device well solver must
+        be \code{preconditioner2inverseoperator} or \code{loopsolver} with
+        \code{ilu0}, the only GPU preconditioner for $4\times4$ blocks
+        (Section~\ref{sec:preclist}).  Other configurations throw
+        \code{std::invalid\_argument}.
+  \item \textbf{Types}: the well solver is the reservoir sub-solver type
+        (\code{using WellSolver = ResSolver}), a \code{FlexibleSolverWrapper}
+        over a block-sparse device copy of $D$; the block size is a runtime
+        property of the matrix.
+  \item \textbf{Row permutation}: \code{bsrilu02} does not pivot and well
+        blocks can have zero diagonals, so the device holds $PD$.  $P_i$ is
+        the partial-pivoting row order of the pivot block that block ILU0
+        meets in block row $i$, computed on the host with Dune's
+        \code{blockILU0Decomposition}.  Row permutations within a block row
+        do not change the updates passed to later rows, so ILU0 of $PD$ meets
+        pivoted pivots.  The right-hand side is permuted on the device with
+        \code{GpuVector::prepareSendBuf}; the solution needs no unpermute.
+  \item \textbf{Exactness}: block ILU0 is an exact LU for standard wells and
+        for multisegment wells whose segments form a chain.
+\end{itemize}
+
+\begin{center}
+\small
+\begin{tabular}{llrrr}
+\toprule
+Model & Well solver & Newton & Linear & Iter.\ phase (s) \\
+\midrule
+SECTOR01\_MSW1    & umfpack & 399 & 2083 & 17.4 \\
+                  & p2io    & 400 & 2090 & 17.8 \\
+                  & loop3   & 399 & 2083 & 20.2 \\
+\midrule
+NORNE\_ATW2013    & umfpack & 1218 & 6894 & 84.6 \\
+                  & p2io    & 1221 & 6926 & 82.2 \\
+                  & loop3   & 1206 & 6900 & 85.0 \\
+\midrule
+SECTOR01X20\_MSW2 & umfpack & 234 & 1350 & 51.8 \\
+                  & p2io    & 234 & 1350 & 57.3 \\
+                  & loop3   & 234 & 1350 & 71.3 \\
+\bottomrule
+\end{tabular}
+\end{center}
+GPU, GMRES(40), Hypre coarse solver; p2io is
+\code{preconditioner2inverseoperator}, loop3 is \code{loopsolver} with three
+sweeps; the iteration phase is linear solve time minus setup time.  The
+device solve gives the same iterations but is not faster: $+2$\,\% on MSW1,
+$-3$\,\% on Norne (standard wells only) and $+11$\,\% on X20 with p2io.  The
+host--device copies were not the bottleneck.
+
+\paragraph{Profile of one apply.} A \code{rocprofv3} kernel and copy trace of
+X20 (3\,s window) gives, per well solve:
+\begin{center}
+\small
+\begin{tabular}{lrr}
+\toprule
+ & Host UMFPACK & Device ILU0 \\
+\midrule
+One well solve & 342\,\textmu s & 2428\,\textmu s \\
+\quad copies down / up & 5 / 9\,\textmu s & -- \\
+\quad UMFPACK on the CPU & $\approx$270\,\textmu s & -- \\
+\quad \code{bsrsv\_lower/upper\_general} & -- & 1032 + 1062\,\textmu s \\
+Time per GMRES iteration & 15.7\,ms & 20.0\,ms \\
+\bottomrule
+\end{tabular}
+\end{center}
+Two well solves per apply account for the whole 4.3\,ms difference.  The two
+multisegment wells of X20 are single-branch chains of 350 and 272 segments,
+so each triangular solve has 350 dependent steps (about 3\,\textmu s each),
+however many threads the GPU has.  A block-tridiagonal solve per well by
+cyclic reduction (about 9 parallel steps) is the candidate to beat the host
+path.  \code{rocprofv3} crashes when it traces the HIP graph replays of
+\code{GpuDILU} and \code{OpmGpuILU0}; the trace used \code{jac} smoothers
+instead, which does not change the well solve.
+
+\paragraph{Cyclic reduction (commit \code{e86fa6293}).}  Numbered along its
+chain, a single-branch multisegment well is block tridiagonal, and a
+standard well is a chain of length one.  At level $l$ (stride $s=2^l$) the
+positions $p \bmod 2s = s$ are eliminated from their kept neighbours; after
+$\lceil\log_2 n\rceil$ levels one block is left, and back substitution
+recovers the others level by level.
+\begin{itemize}
+  \item \textbf{Host factorization}: \code{GpuWellCyclicReduction} finds the
+        chains in the pattern of $D$ and computes the reduced blocks on the
+        host once per update.  The $4\times4$ pivot blocks are inverted with
+        Dune's \code{invert()}, which pivots inside the block, so the zero
+        diagonals need no reordering.  Only the factors used by the
+        right-hand-side sweeps are uploaded.
+  \item \textbf{Device solve}: one kernel for all wells, one workgroup per
+        chain.  The chain's right-hand side is held in shared memory, or in
+        global memory for chains over 1024 segments in double precision.
+        The forward and backward levels run in place, with one barrier per
+        level: 19 levels for a 350-segment chain.
+  \item \textbf{Fallback}: a branched well (not a chain), or a singular
+        reduced pivot block, sends the well solve to host UMFPACK, with a
+        warning logged once.  After a singular pivot block the next update
+        tries the cyclic reduction again.
+  \item \textbf{Configuration}: \code{well\_solver.solver =
+        cyclic\_reduction} is the GPU default of the built-in configuration.
+        The CPU rejects it and keeps \code{umfpack}.
+\end{itemize}
+
+\begin{center}
+\small
+\begin{tabular}{llrrrrr}
+\toprule
+Model & Well solver & Newton & Linear & Setup (s) & Iter.\ phase (s) &
+  Total (s) \\
+\midrule
+SECTOR01\_MSW1    & umfpack & 399  & 2083 & 18.2 & 17.5 & 42.0 \\
+                  & cr      & 399  & 2083 & 18.6 & 16.8 & 41.7 \\
+\midrule
+NORNE\_ATW2013    & umfpack & 1199 & 6864 & 69.7 & 84.6 & 295.3 \\
+                  & cr      & 1197 & 6844 & 72.7 & 80.6 & 292.0 \\
+\midrule
+SECTOR01X20\_MSW2 & umfpack & 234  & 1350 & 48.1 & 51.9 & 185.2 \\
+                  & cr      & 234  & 1350 & 49.6 & 49.5 & 183.5 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Same setup as the table above.  The \code{umfpack} runs were repeated with
+the same build: Norne needed 1199 Newton iterations this time against 1218
+before, which shows the run-to-run variation.  No run fell back to the
+host.
+
+The iterations match UMFPACK, and the iteration phase is 4.0, 4.8 and
+4.8\,\% faster.  Setup is 0.5--3\,s longer.  It includes the host
+factorization and the upload, but Hypre setup dominates it, and the
+difference was not broken down.  In the X20 trace one well solve takes
+43.5\,\textmu s, 35.5\,\textmu s of it in the kernel, against 342\,\textmu s
+on the host.  The GMRES iteration drops from 15.7 to 15.2\,ms.  The well
+solve is now about 0.6\,\% of an iteration, so the remaining time is in the
+reservoir stages.
+
+The unit tests found a limitation.  Cyclic reduction does not pivot
+between blocks, and it uses a block as a pivot before its neighbours update
+it.  A regular block with a nearly singular inverse can therefore be a poor
+pivot inside a chain.  The SPE1 injector block, whose inverse has entries
+of about $2\cdot10^8$, gave a residual of order 1 when placed inside a chain
+with random couplings.  In the decks it belongs to standard wells and does
+no harm.
+
+\subsection{Lessons from the earlier prototype}
+
+The April--June prototype (\code{gpusystem/} directory, separate
+\code{GpuSystemPreconditioner} class) is superseded, but some findings
+still apply:
+\begin{itemize}
+  \item \textbf{GPU preconditioner registry}: only \code{ilu0},
+        \code{opmilu0}, \code{jac}, \code{dilu}, \code{cpr}, \code{cprt}
+        (and Hypre/AMGX) exist for GPU operators.  An unregistered type
+        (e.g.\ \code{paroverilu0}) threw inside the constructor chain and
+        ended in a stack overflow.
+  \item \textbf{Legacy BSR vs generic API}: \code{GpuSeqILU0} (\code{ilu0})
+        uses the legacy BSR cuSPARSE API, while a block-size-1 matrix
+        (the CPR coarse matrix) uses the generic API on recent
+        CUDA/ROCm; mixing them segfaulted.  Use \code{opmilu0} there.
+  \item \textbf{\code{GpuVector::operator=}} silently does nothing when the
+        target has size 0, so ``resize by assignment'' fails; call
+        \code{resize()} first.
+  \item \textbf{NaN guard}: zeroing the preconditioner output when its norm
+        is NaN/Inf lets the Newton solver cut the step instead of
+        propagating NaN.
+  \item \textbf{Profiling}: \code{Dune::Timer} without synchronization
+        measures kernel launches, not execution (use hipEvents);
+        $B$/$C$ reallocation per Newton step, pinned host buffers and async
+        prepare were addressed; host round-trips of the well solve (two per
+        apply) and the lack of stream overlap remain.  Removing the
+        round-trips with a device ILU0 well solve did not pay off; a
+        device cyclic reduction did, by 4--5\,\% of the iteration phase
+        (Section~\ref{sec:gpuwell}).
+  \item \textbf{Naming}: the old preconditioner name \code{gpu\_system\_cpr}
+        was unified to \code{system\_cpr}; old JSON files must be updated.
+\end{itemize}
+
+% ===================================================================
+\section{Hypre BoomerAMG on the AMD Radeon PRO W7900}
+\label{sec:hypre}
+% ===================================================================
+
+\subsection{Hardware}
+
+AMD Radeon PRO W7900 (\code{gfx1100}, RDNA3, 96 CUs, 48\,GB GDDR6,
+$\sim$864\,GB/s, FP64 1/32 of FP32), \textbf{wavefront size 32},
+\textbf{XNACK disabled}, PCIe~4.0~$\times$16.  Host: Ryzen 9 7900, 62\,GB
+DDR5.  ROCm/HIP 7.1.1, Hypre 2.32.0.
+
+\subsection{Bug 1: warp size}
+
+Hypre~2.32.0 defines \code{HYPRE\_WARP\_SIZE 64} for every HIP target
+(716 uses).  NVIDIA and RDNA GPUs run 32 lanes; only CDNA/GCN run 64.  On
+wave32 hardware shuffle reductions double-count (a shuffle to a missing
+lane returns the caller's value), a ``warp'' is two wavefronts that cannot
+exchange registers, lane and warp indices are wrong, and ballot masks are
+half empty.  No error is raised; the numbers are wrong.  Symptoms:
+\code{HYPRE\_BoomerAMGSolve} error~1, hangs at 100\,\% CPU, NaNs.  It
+failed with every BoomerAMG option, in plain CPR with a CPU matrix and GPU
+Hypre, and in Hypre's own \code{ij} driver (1 iteration, relative residual
+1.0), so it is not an OPM bug.
+
+\textbf{Fix 1}: define \code{HYPRE\_HIP\_WAVE32} in \code{HYPRE\_config.h}
+and use warp size 32, bit shift 5 and mask \code{0xFFFFFFFFULL} (HIP shuffles
+need a 64-bit mask).  Compiling Hypre with \code{-mwavefrontsize64} instead
+crashed (rocPRIM/rocThrust assume wave32 on gfx11).  Build notes:
+\code{HIPCXXFLAGS="-std=c++17"}, and \code{-fopenmp=libomp} added to
+\code{HYPRE\_HIP\_LIBS}.
+
+\subsection{Bug 2: unified memory without XNACK}
+
+The build used \code{--enable-unified-memory}.  Without XNACK the GPU
+cannot fault and migrate pages, so managed memory stays in host memory and
+every access crosses PCIe.  \textbf{Fix 2}: build without unified memory
+(OPM allocates its own device buffers anyway).  In \code{ij} ($100^3$
+Laplacian) setup went from 8.1 to 0.51\,s and solve from 2.7 to 0.062\,s.
+
+\begin{notebox}
+Use \code{install/hypre-w32-nounified}.  \code{flow\_blackoil} is linked with
+\code{RUNPATH}, so \code{LD\_LIBRARY\_PATH=install/hypre-w32-nounified/lib}
+selects it without rebuilding OPM.  \code{/opt/hypre} is broken on this GPU.
+\end{notebox}
+
+\subsection{Results}
+
+\begin{center}
+\small
+\begin{tabular}{lrrr}
+\toprule
+Norne, UMFPACK well solver & Setup / lin. & Apply / it. & Linear solve \\
+\midrule
+CPU, Hypre on host & 36\,ms & 15.0\,ms & 167.4\,s \\
+GPU, Hypre unified memory & 634\,ms & 58.6\,ms & 1418.8\,s \\
+GPU, Hypre no unified memory & 45\,ms & 9.1\,ms & 134.8\,s \\
+\bottomrule
+\end{tabular}
+\end{center}
+On Norne (44\,431 cells) the GPU is 1.68$\times$ faster per apply, 0.82$\times$
+in setup, 1.24$\times$ in linear solve and 1.11$\times$ end to end (assembly
+and the rest stay on the CPU).  On SECTOR01\_MSW1 (14\,054 cells) it is
+2.8$\times$ slower: too small, latency bound.
+
+The BoomerAMG parameters used on both backends were OPM's GPU defaults:
+\begin{center}
+\small
+\begin{tabular}{llll}
+\toprule
+Option & OPM CPU default & GPU default & Reason \\
+\midrule
+\code{coarsen\_type} & 10 (HMIS) & 8 (PMIS) & sequential first pass \\
+\code{relax\_type} & 13 ($\ell_1$ hybrid GS) & 16 (Chebyshev) & GS is sequential \\
+\code{agg\_num\_levels} & 1 & 0 & aggressive coarsening off \\
+\code{agg\_interp\_type} & 4 (multipass) & 6 (ext+i) & multipass is CPU only \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Re-reading the June 2026 investigation}
+
+The June note (\code{gpu\_hypre\_amg\_investigation.tex}) reported a hang in
+the Chebyshev eigenvalue estimate, Jacobi smoothers amplifying the error by
+$10^7$--$10^9$, inconsistent \code{SetChebyEigEst} behaviour and weak GPU
+convergence.  All of these fit the warp-size bug (the eigenvalue estimate
+uses device reductions).  Its conclusions about smoothers, eigenvalue
+estimates and GPU weakness should not be relied on without repeating the
+tests with the wave32 build.  Its NaN guard remains useful.
+
+\subsection{Why the well solver made no difference}
+
+ILU0 is an exact LU for standard wells (one block) and for single-branch
+multisegment wells (block tridiagonal, no fill-in).  One sweep solves the
+well system exactly, and further sweeps add exactly zero on the CPU.  No
+multi-branch multisegment well was found in \code{opm-tests}, so UMFPACK and
+ILU0 could not be told apart.
+
+% ===================================================================
+\section{Scaling the Well Equations (branch \texttt{dev/gpu-system})}
+\label{sec:scaling}
+% ===================================================================
+
+The well unknowns mix rates ($10^{-4}$--$10^2$) and pressures (derivatives
+up to $10^8$), so $D$ can be badly scaled for an incomplete factorization.
+Two options were implemented in \code{SystemPreconditioner.hpp} on
+\code{dev/gpu-system} (\code{scale\_well}, \code{ruiz\_iters} in the
+\code{well\_solver} sub-tree, off by default); they are not in upstream or
+the PR branches, and neither was benchmarked in the notes.
+
+\begin{itemize}
+  \item \textbf{Diagonal row scaling}: $s_{i,l} = 1/|D_{ii}^{(l,l)}|$ per
+        scalar row; solve $(SD)x = Sb$, no unscaling.  Element-wise, not
+        block-wise, because the mismatch is inside each block.
+  \item \textbf{Ruiz equilibration} (Ruiz 2001, RAL-TR-2001-034):
+        iterate $r_i = 1/\sqrt{\lVert\text{row}_i\rVert_\infty}$,
+        $c_j = 1/\sqrt{\lVert\text{col}_j\rVert_\infty}$, default 3
+        iterations; solve $(RDC)y = Rb$, then $x = Cy$.  Balances rows and
+        columns using the full matrix.
+\end{itemize}
+Both are recomputed from a fresh copy of $D$ at every \code{update()}, cost
+$O(\mathrm{nnz}(D))$, and do not change the exact solution.  They have no
+effect with UMFPACK, for standard wells, or for single-branch multisegment
+wells, where ILU0 is already exact (Section~\ref{sec:hypre}).  OPM's own
+well scaling on the classic path (quasi-IMPES and cell-averaged well
+weights) serves a different purpose: building the CPRW pressure equation.
+
+% ===================================================================
+\section{Benchmarks, November 2026}
+\label{sec:bench}
+% ===================================================================
+
+Runs from 25--27 November 2026 on branch \code{pr/system-cpr-stage0}
+(Release, OpenMP, MPI, HIP), one thread, \code{--matrix-add-well-contributions=false}.
+Base \code{system\_cpr} configuration: BiCGStab(20), DILU reservoir smoother
+(loopsolver, 1 it.), CPR with TrueIMPES and \code{post\_smooth=1}, coarse
+solver ILU0 or Hypre BoomerAMG (GPU parameters), UMFPACK well solver.
+``ms/it'' is (linear solve $-$ setup) / linear iterations.
+
+\subsection{SECTOR01\_MSW1 (14k cells, multisegment wells, ILU0 coarse)}
+
+\begin{center}
+\small
+\resizebox{\linewidth}{!}{\begin{tabular}{llrrrrr}
+\toprule
+Outer & Acc. & Timesteps & Newton & Linear its & Not conv. & Wall \\
+\midrule
+BiCGStab(20) & CPU & 1004--1080 & 2581--2781 & 29.7--31.8k & 92--117 & 3:28--3:45 \\
+GMRES(20), restart 15 & CPU & 2892--2954 & 5766--5878 & 107k & 2471--2503 & 7:21--7:28 \\
+GMRES(40) & CPU & 107 & 694 & 16794 & 1 & 1:04--1:05 \\
+BiCGStab(40) & CPU & 109--119 & 715--833 & 7965--8377 & 0--2 & 0:56--1:01 \\
+GMRES(40) & GPU & 107 & 694 & 16794 & 1 & 2:20--2:23 \\
+\bottomrule
+\end{tabular}}
+\end{center}
+\code{maxiter=20} hits the limit often and causes about 10--28$\times$ more
+timesteps; \code{maxiter=40} is 3.5--7$\times$ faster.  The GPU is
+2.2$\times$ slower on this size.
+
+\subsection{NORNE\_ATW2013 (44k cells, standard wells)}
+
+With an ILU0 coarse solver, maxiter 40 again removes most chops
+(BiCGStab(40) and GMRES(40) about 10:30 on the CPU, 7:30 on the GPU).  With
+Hypre:
+
+\begin{center}
+\small
+\begin{tabular}{llrrrrr}
+\toprule
+Outer & Acc. & Newton & Linear its & Setup [s] & Lin.\ solve [s] & Wall \\
+\midrule
+BiCGStab(40) & CPU & 1497--1517 & 3646--3752 & 71--72 & 200--204 & 5:57--6:06 \\
+BiCGStab(40) & GPU & 1472--1484 & 3685--3703 & 84--85 & 167--170 & 5:28--5:32 \\
+GMRES(40) & CPU & 1216 & 6914--6920 & 57 & 191 & 5:28 \\
+GMRES(40) & GPU & 1197--1209 & 6797--6887 & 70 & 153--156 & 4:56--4:59 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Hypre halves the wall time compared with ILU0; setup is 30--50\,\% of the
+linear solve, and slower on the GPU.  ILU0 well solvers with 3, 10 or 20
+sweeps are byte-identical on the CPU and match UMFPACK.
+
+\subsection{SECTOR01X20\_MSW2 (281k cells, two long multisegment wells)}
+
+Chosen by scanning \code{opm-tests}: 281\,080 cells, multisegment producers
+with 349 and 271 segments (single branch), one standard injector, 366 days.
+Hypre coarse solver, 32 runs (outer $\times$ accelerator $\times$ 4 well
+solvers $\times$ stage~0); within each outer solver all variants were
+identical on the CPU.
+
+\begin{center}
+\small
+\begin{tabular}{llrrrrrr}
+\toprule
+Outer & Acc. & Newton & Linear its & Setup [s] & Lin.\ solve [s] & ms/it & Wall \\
+\midrule
+BiCGStab(40) & CPU & 353 & 474 & 104--106 & 241--246 & 288--296 & 6:10--6:17 \\
+GMRES(40) & CPU & 225 & 1299 & 66--67 & 261--268 & 150--155 & 5:48--5:55 \\
+BiCGStab(40) & GPU & 326--336 & 489--521 & 66--67 & 103--107 & 75--79 & 3:44--3:52 \\
+GMRES(40) & GPU & 234 & 1350 & 48--49 & 99--101 & 38--39 & 3:08--3:10 \\
+\bottomrule
+\end{tabular}
+\end{center}
+GMRES(40) beats BiCGStab(40) (BiCGStab needs 57\,\% more Newton iterations,
+hence more setups).  The GPU is about 4$\times$ faster per apply and
+1.85$\times$ overall; setup becomes half of the GPU linear solve time.
+
+\subsection{Comparison with OPM's default CPRW}
+
+\begin{center}
+\small
+\resizebox{\linewidth}{!}{\begin{tabular}{lrrrrrrr}
+\toprule
+Run (CPU) & Newton & Linear its & Applies & Setup [s] & Lin.\ solve [s] & ms/apply & Wall \\
+\midrule
+CPRW, GMRES(40) & 235 & 2044 & 2044 & 26 & 125 & 48 & 3:35 \\
+CPRW, BiCGStab(20) (default) & 305 & 820 & 1640 & 34 & 109 & 46 & 3:42 \\
+\code{system\_cpr} Hypre, GMRES(40) & 225 & 1299 & 1299 & 67 & 267 & 154 & 5:53 \\
+\code{system\_cpr} Hypre, BiCGStab(40) & 353 & 474 & 948 & 105 & 245 & 147 & 6:15 \\
+\bottomrule
+\end{tabular}}
+\end{center}
+OPM's default is 1.6$\times$ faster than the best \code{system\_cpr} CPU run
+and only 15\,\% slower than \code{system\_cpr} GMRES(40) on the GPU (3:09).
+\code{system\_cpr} needs 36\,\% fewer applies, but each costs 3.2$\times$ as
+much and each setup 2.7$\times$.
+
+\subsection{Inside the \texttt{system\_cpr} structure (CPU, GMRES(40))}
+
+\begin{center}
+\small
+\resizebox{\linewidth}{!}{\begin{tabular}{llccrrrrr}
+\toprule
+Precond. & AMG & post & wells & Newton & Linear its & Setup [s] & ms/apply & Wall \\
+\midrule
+CPRW & Dune & 1 & yes & 235 & 2044 & 26 & 48 & 3:35 \\
+\code{system\_cpr} & Dune & 1 & no & 247 & 2952 & 25 & 120 & 7:54 \\
+\code{system\_cpr} & Dune & 0 & no & 261 & 3473 & 27 & 91 & 7:21 \\
+\code{system\_cpr} & Dune & 0 & yes & 240 & 2855 & 19 & 79 & 5:34 \\
+\code{system\_cpr} & Hypre & 1 & no & 225 & 1299 & 67 & 154 & 5:53 \\
+\code{system\_cpr} & Hypre & 0 & no & 238 & 1466 & 71 & 123 & 5:41 \\
+\bottomrule
+\end{tabular}}
+\end{center}
+
+\begin{itemize}
+  \item \textbf{\code{post\_smooth=0}}: the separate reservoir smoother
+        already acts as CPR post-smoother; dropping the inner DILU sweep
+        costs 13--18\,\% more iterations but saves about 30\,ms per apply,
+        a net 6--10\,\% gain.
+  \item \textbf{\code{add\_wells=true}} (CPRW pressure stage): the largest
+        single gain, 18\,\% fewer linear iterations, 28\,\% less linear
+        solve time, cheaper setup; the fastest \code{system\_cpr} CPU
+        configuration (5:34).
+  \item \textbf{LoopSolver overhead} (verified in dune-istl): a
+        \code{LoopSolver} with \code{maxiter=1} still computes an initial
+        defect and an updated defect, two full mat-vecs plus norms, which
+        \code{system\_cpr} then discards.  That is 5 reservoir mat-vecs per
+        apply without \code{add\_wells} and 3 with it, about 6\,ms each
+        here.
+  \item \textbf{Remaining gap to CPRW}: 40\,\% more iterations (possibly
+        DILU vs CPRW's ILU0 smoother, untested) and 31\,ms more per apply,
+        of which about 18\,ms are the extra mat-vecs.
+\end{itemize}
+
+\subsection{Stage 0 off versus on}
+\label{sec:stage0data}
+
+The tables above give ranges over the stage-0 setting.  The pairs below
+separate it: UMFPACK well solver, maxiter 40, values ``off / on'', read
+from the end-of-run summaries (\code{*.PRT}) under
+\code{pr/validation/out\_stage0\_cmp\{3,4,5\}*}, \code{out\_norne\_cmp},
+\code{out\_norne\_hypre\_cmp} and \code{out\_sector01x20\_hypre}.
+
+\begin{center}
+\small
+\begin{tabular}{lllrrr}
+\toprule
+Model (coarse) & Outer & Acc. & Newton & Linear its & Lin.\ solve [s] \\
+\midrule
+MSW1 (ILU0)    & GMRES    & CPU & 694 / 694   & 16794 / 16794 & 52.7 / 53.4 \\
+               & GMRES    & GPU & 694 / 694   & 16794 / 16794 & 128.7 / 131.4 \\
+               & BiCGStab & CPU & 833 / 719   & 8377 / 7969   & 47.6 / 45.3 \\
+               & BiCGStab & GPU & 736 / 811   & 7857 / 8346   & 94.7 / 104.1 \\
+\midrule
+Norne (ILU0)   & GMRES    & CPU & 1517 / 1517 & 29574 / 29575 & 464.9 / 464.1 \\
+               & GMRES    & GPU & 1517 / 1517 & 29575 / 29575 & 284.1 / 289.4 \\
+               & BiCGStab & CPU & 1763 / 1793 & 16137 / 16359 & 465.2 / 475.5 \\
+               & BiCGStab & GPU & 1738 / 1776 & 15814 / 16170 & 261.6 / 275.9 \\
+\midrule
+Norne (Hypre)  & GMRES    & CPU & 1216 / 1216 & 6920 / 6914   & 190.6 / 191.1 \\
+               & GMRES    & GPU & 1197 / 1209 & 6797 / 6887   & 153.2 / 156.0 \\
+               & BiCGStab & CPU & 1517 / 1497 & 3752 / 3646   & 204.1 / 199.7 \\
+               & BiCGStab & GPU & 1472 / 1484 & 3703 / 3685   & 167.1 / 169.8 \\
+\midrule
+X20 (Hypre)    & GMRES    & CPU & 225 / 225   & 1299 / 1299   & 267.2 / 262.5 \\
+               & GMRES    & GPU & 234 / 234   & 1350 / 1350   & 100.5 / 100.7 \\
+               & BiCGStab & CPU & 353 / 353   & 474 / 474     & 244.7 / 246.5 \\
+               & BiCGStab & GPU & 332 / 336   & 521 / 506     & 106.2 / 107.0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+With GMRES, stage~0 leaves the Newton and linear iteration counts unchanged
+(or within 1\,\%), and the solve time moves by at most 2\,\%, the size of the
+run-to-run timing noise (the X20 CPU run is 1.8\,\% \emph{faster} with
+identical iterations).  With BiCGStab the changes go both ways: the
+largest are MSW1 on the CPU ($-5$\,\% solve time) and on the GPU
+($+10$\,\%), consistent with BiCGStab amplifying rounding-level
+perturbations rather than with a systematic effect.  The ILU0 well-solver
+variants and the maxiter-20 Norne runs show the same pattern.
+
+\subsection{Conclusions}
+
+\begin{enumerate}
+  \item Stage~0 gives no consistent gain
+        (Section~\ref{sec:stage0data}).
+  \item The well solver tolerance need not be machine zero: the well solve
+        is part of the preconditioner and affects its quality, not the
+        correctness of the Newton step.  For the tested wells, ILU0 with
+        one sweep equals UMFPACK.
+  \item GMRES(40) with restart 40 is the most robust outer solver;
+        \code{maxiter=20} is too tight.  JSON files should always set
+        \code{restart}.
+  \item Hypre is the strongest coarse solver but its setup is 30--63\,\%
+        of the linear solve time.
+  \item The GPU pays off from about 280k cells; setup is then the
+        bottleneck.
+  \item On SECTOR01X20\_MSW2 the default CPRW beats \code{system\_cpr} on
+        the CPU.  Recommended \code{system\_cpr} settings:
+        \code{post\_smooth=0} and \code{add\_wells=true}.
+\end{enumerate}
+
+% ===================================================================
+\section{Open Items}
+\label{sec:open}
+% ===================================================================
+
+Collected from all notes; none of these were started at the time of
+writing unless stated.
+
+\paragraph{Algorithm and performance.}
+\begin{itemize}
+  \item Call the reservoir smoother's (and solver's) preconditioner
+        directly instead of through \code{FlexibleSolver}/\code{LoopSolver},
+        saving 2--4 reservoir mat-vecs per apply without changing results.
+  \item Try ILU0 instead of DILU as reservoir smoother in the best
+        configuration (Dune AMG, \code{post\_smooth=0}, \code{add\_wells}).
+  \item Reuse the AMG setup across linearizations
+        (\code{CprReuseSetup}/\code{CprReuseInterval}, a setup frequency for
+        \code{HyprePreconditioner} as AMGX has); tune BoomerAMG for the CPU.
+  \item Per-stage timers in \code{SystemPreconditioner::apply} (hipEvents on
+        the GPU).
+  \item GMRES(80) against BiCGStab(40) at equal apply budget.
+  \item Per-well well solve (branch \code{pr/system-cpr-per-well-solve}),
+        aimed at OpenMP and batched GPU well solves.
+\end{itemize}
+
+\paragraph{GPU.}
+\begin{itemize}
+  \item A GPU CPRW pressure stage, to combine \code{add\_wells} with the GPU.
+  \item Device well solve (Section~\ref{sec:gpuwell}, done: cyclic
+        reduction is the GPU default).  Remaining items:
+        \begin{itemize}
+          \item Branched multisegment wells fall back to host UMFPACK; a
+                tree version of the reduction would cover them.
+          \item A guard against poor pivot blocks, such as a check on the
+                size of their inverses or on the residual, so that they
+                trigger the fallback.
+          \item No tests for the \code{float} instantiation or the CPU
+                rejection.
+          \item The host factorization's share of the longer setup has not
+                been measured.
+          \item Upstream the \code{opmilu0} block-size guard
+                (\code{38c40c397}) on its own.
+        \end{itemize}
+  \item MPI support; a CUDA build and test.
+  \item Repeat an identical GPU run to settle whether Hypre GPU setup is
+        reproducible.
+\end{itemize}
+
+\paragraph{Hypre and test cases.}
+\begin{itemize}
+  \item Report the wave32 bug to Hypre (check newer releases first);
+        document the RDNA build requirements (wave32 patch, no unified
+        memory, OpenMP link flag).
+  \item Repeat the June smoother and \code{SetChebyEigEst} tests with the
+        wave32 build.
+  \item Find or build a deck with branched multisegment wells to compare
+        well solvers and well scaling.
+  \item Investigate the GPU Newton failure on SECTOR01\_MSW1 (day 751).
+\end{itemize}
+
+\paragraph{Upstream.}
+\begin{itemize}
+  \item \code{--linear-solver-restart} is not passed into the property tree
+        (restart falls back to 15).
+  \item No regression test runs a full simulation with \code{system\_cpr}.
+\end{itemize}
+
+% ===================================================================
+\section{Development History}
+\label{sec:history}
+% ===================================================================
+
+\begin{description}
+  \item[April 2026] GPU port planned (\code{gpu\_system\_cpr\_plan.tex}) and
+    first implemented as a separate \code{gpusystem/} class
+    (\code{gpu\_system\_cpr\_impl.tex}): scalar CSR for the coupling
+    blocks, HIP portability, several compile fixes (ODR, explicit
+    instantiations, \code{is\_gpu\_operator} for UMFPACK) and the runtime
+    bugs listed in Section~\ref{sec:gpu}.  Background notes on the
+    mathematics, thermal and compositional models and the well
+    contribution paths.
+  \item[May 2026] GPU branch merged into the refined CPU branch; rebase to
+    \code{gpu\_system\_0.15} (\code{WellMatrixMerger} API redesign,
+    \code{AbstractISTLSolver} template change); profiling plan.
+  \item[June 2026] Hypre GPU investigation (later explained by the
+    wave32 bug); rebase of \code{gpu\_system\_port} onto upstream after
+    PR~\#7111 (\code{UseSystemSolver} removed, preconditioner name unified
+    to \code{system\_cpr}); backend traits introduced.
+  \item[September 2026] Diagonal and Ruiz scaling of the well equations
+    on \code{dev/gpu-system}.
+  \item[October 2026] PR branch \code{pr/gpu-system-solver} rebuilt from
+    upstream as four clean commits.
+  \item[November 2026] Hypre wave32/unified-memory fixes; CPU
+    implementation note against upstream; Krylov/discretization
+    verification; stage-0 and outer-solver benchmarks.
+\end{description}
+
+% ===================================================================
+\section{Source Notes}
+\label{sec:sources}
+% ===================================================================
+
+\begin{center}
+\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{6.4cm}l>{\raggedright\arraybackslash}p{6.0cm}}
+\toprule
+File & Date & Status \\
+\midrule
+\endhead
+\code{system\_cpr\_cpu\_implementation.tex} & Nov 2026 & current reference for algorithm and CPU code \\
+\code{system\_cpr\_stage0\_outer\_solver\_benchmarks.tex} & Nov 2026 & current benchmarks \\
+\code{gpu\_system\_cpr\_backend\_unification.tex} & Nov 2026 & current reference for the GPU PR \\
+\code{gpu\_hypre\_wave32\_unified\_memory.tex} & Nov 2026 & current; supersedes the June Hypre note \\
+\code{krylov\_preconditioning\_side\_and\_discretization.tex} & Nov 2026 & verified against sources and papers \\
+\code{ruiz\_equilibration.tex}, \code{well\_diagonal\_scaling.tex} & Sep 2026 & unverified; BiCGStab claim wrong \\
+\code{rebase\_gpu\_system\_port\_upstream\_pr7111.tex} & Jun 2026 & history \\
+\code{gpu\_hypre\_amg\_investigation.tex} & Jun 2026 & superseded diagnosis; NaN guard still useful \\
+\code{system\_cpr\_description.tex} & Jun 2026 & superseded by the CPU note (predates CPRW) \\
+\code{gpu\_system\_cpr\_profiling.tex} & May 2026 & prototype; concerns partly still valid \\
+\code{rebase\_fixes\_gpu\_system\_0\_15.tex}, \code{merge-commit-message.txt} & May 2026 & history \\
+\code{gpu\_system\_cpr\_plan.tex}, \code{gpu\_system\_cpr\_impl.tex} & Apr 2026 & prototype; superseded by the PR design \\
+\code{new\_system\_solver\_guide.tex} & Apr 2026 & still useful; names predate the rebase \\
+\code{opm\_flow\_mathematics.tex} & Apr 2026 & background \\
+\code{opm\_flow\_thermal\_compositional.tex} & Apr 2026 & background \\
+\code{well\_contributions\_paths.tex} & Apr 2026 & background; system-solver section outdated \\
+\bottomrule
+\end{longtable}
+\end{center}
+
+\end{document}

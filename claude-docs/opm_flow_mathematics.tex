@@ -1,0 +1,1443 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+\usepackage{bm}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{booktabs}
+
+\newcommand{\pd}[2]{\frac{\partial #1}{\partial #2}}
+\newcommand{\dd}[2]{\frac{d #1}{d #2}}
+\newcommand{\vect}[1]{\boldsymbol{#1}}
+\newcommand{\mat}[1]{\mathbf{#1}}
+\newcommand{\norm}[1]{\left\| #1 \right\|}
+\newcommand{\inner}[2]{\langle #1, #2 \rangle}
+\newcommand{\inv}{^{-1}}
+\newcommand{\trans}{^{\mathsf{T}}}
+\newcommand{\Res}{\mathcal{R}}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[section]
+\newtheorem{remark}{Remark}[section]
+
+\title{Mathematical Foundations of OPM Flow:\\
+From Partial Differential Equations to Linear System Solvers}
+\author{Generated for OPM-SysSolver Project}
+\date{April 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+%=============================================================================
+\section{Introduction}
+%=============================================================================
+
+This document presents a complete mathematical derivation of the computational
+pipeline in the OPM Flow black-oil reservoir simulator. We begin with the
+governing partial differential equations (PDEs), proceed through spatial and
+temporal discretization, derive the Newton--Raphson linearization, and arrive at
+the block-structured linear system. We then describe the Krylov subspace
+solvers (GMRES and BiCGSTAB), the CPR preconditioning strategy, the
+SYSTEM\_CPR three-level preconditioner, and the two distinct approaches to
+handling well contributions in the linear system.
+
+%=============================================================================
+\section{Governing Equations: The Black-Oil Model}
+\label{sec:pdes}
+%=============================================================================
+
+\subsection{Phase and Component Definitions}
+
+The black-oil model considers three \emph{phases} $\alpha \in \{w, o, g\}$
+(water, oil, gas) and three surface \emph{components} $c \in \{W, O, G\}$
+(water, oil, gas at surface conditions). Components may dissolve across phases:
+
+\begin{itemize}[nosep]
+  \item Gas dissolves in oil, quantified by the \textbf{solution gas--oil ratio} $R_s(p_o)$
+        \,[sm$^3$/sm$^3$].
+  \item Oil vaporizes into gas, quantified by the \textbf{vaporized oil--gas ratio} $R_v(p_g)$
+        \,[sm$^3$/sm$^3$].
+  \item (Extended model) Gas dissolves in water via $R_{sw}$; water vaporizes into gas via $R_{vw}$.
+\end{itemize}
+
+The \textbf{formation volume factors} $B_\alpha(p)$ relate reservoir-condition
+volumes to surface-condition volumes:
+\[
+  B_w(p_w),\quad B_o(p_o, R_s),\quad B_g(p_g, R_v).
+\]
+
+\subsection{Conservation Equations}
+
+For each surface component $c$, mass conservation in a porous medium of
+porosity $\phi$ reads:
+\begin{equation}
+  \label{eq:conservation_general}
+  \pd{}{t}\!\left(\phi\, A_c\right) + \nabla \cdot \vect{F}_c = Q_c,
+\end{equation}
+where $A_c$ is the accumulation (storage) term, $\vect{F}_c$ is the flux, and
+$Q_c$ is the source/sink (wells).
+
+\subsubsection{Accumulation Terms}
+
+The accumulation terms express the total amount of each surface component
+stored per unit bulk volume at reservoir conditions:
+
+\begin{align}
+  A_W &= \phi\,\frac{S_w}{B_w} + \phi\,\frac{R_{sw}\,S_w}{B_w}
+       + \phi\,\frac{R_{vw}\,S_g}{B_g},
+  \label{eq:acc_water} \\[6pt]
+  A_O &= \phi\,\frac{S_o}{B_o} + \phi\,\frac{R_v\,S_g}{B_g},
+  \label{eq:acc_oil} \\[6pt]
+  A_G &= \phi\,\frac{S_g}{B_g} + \phi\,\frac{R_s\,S_o}{B_o}
+       + \phi\,\frac{R_{sw}\,S_w}{B_w}.
+  \label{eq:acc_gas}
+\end{align}
+
+In the standard three-component model (no $R_{sw}$, $R_{vw}$), the extra
+cross-dissolution terms vanish:
+\begin{align}
+  A_W &= \phi\,\frac{S_w}{B_w}, \label{eq:acc_water_std} \\
+  A_O &= \phi\,\frac{S_o}{B_o} + \phi\,\frac{R_v\,S_g}{B_g},
+        \label{eq:acc_oil_std} \\
+  A_G &= \phi\,\frac{S_g}{B_g} + \phi\,\frac{R_s\,S_o}{B_o}.
+        \label{eq:acc_gas_std}
+\end{align}
+
+\subsubsection{Darcy Flux}
+
+Each phase flows according to the multiphase Darcy law:
+\begin{equation}
+  \label{eq:darcy}
+  \vect{u}_\alpha = -\frac{k_{r\alpha}(S_\alpha)}{\mu_\alpha}\,
+  \mat{K}\,\bigl(\nabla p_\alpha - \rho_\alpha\,\vect{g}\bigr),
+\end{equation}
+where $\mat{K}$ is the absolute permeability tensor, $k_{r\alpha}$ is the
+relative permeability of phase $\alpha$, $\mu_\alpha$ is viscosity, and
+$\rho_\alpha$ is the phase density at reservoir conditions.
+
+We define the \textbf{phase mobility}:
+\begin{equation}
+  \lambda_\alpha = \frac{k_{r\alpha}}{\mu_\alpha}.
+\end{equation}
+
+The component fluxes are:
+\begin{align}
+  \vect{F}_W &= \frac{1}{B_w}\,\vect{u}_w, \label{eq:flux_W}\\[4pt]
+  \vect{F}_O &= \frac{1}{B_o}\,\vect{u}_o
+              + \frac{R_v}{B_g}\,\vect{u}_g, \label{eq:flux_O}\\[4pt]
+  \vect{F}_G &= \frac{1}{B_g}\,\vect{u}_g
+              + \frac{R_s}{B_o}\,\vect{u}_o. \label{eq:flux_G}
+\end{align}
+
+\subsection{Capillary Pressure and Saturation Constraint}
+
+Phase pressures are related through capillary pressures:
+\begin{equation}
+  p_{cog} = p_g - p_o, \qquad p_{cow} = p_o - p_w,
+\end{equation}
+and saturations satisfy:
+\begin{equation}
+  \label{eq:sat_constraint}
+  S_w + S_o + S_g = 1.
+\end{equation}
+
+\subsection{Primary Variables and Variable Switching}
+
+The standard black-oil model has three primary unknowns per cell. OPM Flow
+uses a \emph{variable-switching} (or \emph{natural-variable}) formulation. The
+primary variables depend on the local phase state:
+
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  \textbf{Phase state} & \textbf{Primary variables} & \textbf{Condition} \\
+  \midrule
+  Undersaturated oil (no free gas) & $p_o,\; S_w,\; R_s$ & $R_s < R_s^{\mathrm{sat}}(p_o)$\\
+  Saturated (all three phases)     & $p_o,\; S_w,\; S_g$ & $S_g > 0$ \\
+  Wet gas (no free oil)            & $p_g,\; S_w,\; R_v$ & $R_v < R_v^{\mathrm{sat}}(p_g)$\\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The variable switching triggers when a phase appears or disappears during the
+Newton iteration, ensuring the system remains well-posed.
+
+\subsection{Complete PDE System}
+
+Combining equations~\eqref{eq:conservation_general}--\eqref{eq:flux_G}, the
+black-oil model in strong form is the system of three coupled nonlinear PDEs:
+
+\begin{equation}
+\boxed{
+\begin{aligned}
+  \pd{}{t}\!\left(\phi\,\frac{S_w}{B_w}\right)
+  + \nabla\cdot\left(\frac{\lambda_w}{B_w}\,\mat{K}\,
+    (\nabla p_w - \rho_w\,\vect{g})\right) &= Q_W, \\[6pt]
+  \pd{}{t}\!\left(\phi\,\frac{S_o}{B_o}
+    + \phi\,\frac{R_v\,S_g}{B_g}\right)
+  + \nabla\cdot\left(\frac{\lambda_o}{B_o}\,\mat{K}\,
+    (\nabla p_o - \rho_o\,\vect{g})
+  + \frac{R_v\,\lambda_g}{B_g}\,\mat{K}\,
+    (\nabla p_g - \rho_g\,\vect{g})\right) &= Q_O, \\[6pt]
+  \pd{}{t}\!\left(\phi\,\frac{S_g}{B_g}
+    + \phi\,\frac{R_s\,S_o}{B_o}\right)
+  + \nabla\cdot\left(\frac{\lambda_g}{B_g}\,\mat{K}\,
+    (\nabla p_g - \rho_g\,\vect{g})
+  + \frac{R_s\,\lambda_o}{B_o}\,\mat{K}\,
+    (\nabla p_o - \rho_o\,\vect{g})\right) &= Q_G.
+\end{aligned}
+}
+\label{eq:blackoil_pde}
+\end{equation}
+
+%=============================================================================
+\section{Spatial Discretization: Finite Volume with TPFA}
+\label{sec:discretization}
+%=============================================================================
+
+\subsection{Control Volume Formulation}
+
+The domain $\Omega$ is partitioned into $N$ non-overlapping control volumes
+(cells) $\Omega_i$, $i = 1,\ldots,N$. Integrating the conservation
+equation~\eqref{eq:conservation_general} over cell $\Omega_i$:
+\begin{equation}
+  \label{eq:integral_form}
+  \int_{\Omega_i} \pd{}{t}\!\left(\phi\,A_c\right)\,dV
+  + \oint_{\partial\Omega_i} \vect{F}_c \cdot \vect{n}\,dS
+  = \int_{\Omega_i} Q_c\,dV.
+\end{equation}
+
+Assuming piecewise-constant quantities within each cell:
+\begin{equation}
+  \label{eq:fv_discrete}
+  V_{p,i}\,\dd{A_{c,i}}{t}
+  + \sum_{j \in \mathcal{N}(i)} F_{c,ij}
+  = Q_{c,i},
+\end{equation}
+where $V_{p,i} = \phi_i\,|\Omega_i|$ is the pore volume, $\mathcal{N}(i)$ is
+the set of neighbors of cell $i$, and $F_{c,ij}$ is the discrete flux across
+the face between cells $i$ and $j$.
+
+\subsection{Two-Point Flux Approximation (TPFA)}
+
+The TPFA scheme computes the Darcy flux for phase $\alpha$ across the face
+$\Gamma_{ij}$ between cells $i$ and $j$ as:
+\begin{equation}
+  \label{eq:tpfa_flux}
+  q_{\alpha,ij} = T_{ij}\,\lambda_{\alpha,\mathrm{up}}\,
+  \bigl(p_{\alpha,i} - p_{\alpha,j}
+  - \bar{\rho}_\alpha\,g\,(z_i - z_j)\bigr),
+\end{equation}
+where $T_{ij}$ is the \textbf{transmissibility} and the subscript ``up''
+denotes upstream evaluation.
+
+\subsubsection{Transmissibility Computation}
+
+The transmissibility is computed as a harmonic average of half-transmissibilities.
+For cells $i$ and $j$ sharing face $\Gamma_{ij}$ with area $A_{ij}$ and
+outward normal $\vect{n}_{ij}$, let $\vect{d}_i = \vect{x}_f - \vect{x}_i$
+and $\vect{d}_j = \vect{x}_j - \vect{x}_f$ be the vectors from cell centers
+to the face centroid. The half-transmissibilities are:
+\begin{equation}
+  T_i = \frac{(\mat{K}_i\,\vect{n}_{ij}) \cdot \vect{d}_i}
+             {\vect{d}_i \cdot \vect{d}_i}\,A_{ij},
+  \qquad
+  T_j = \frac{(\mat{K}_j\,\vect{n}_{ij}) \cdot \vect{d}_j}
+             {\vect{d}_j \cdot \vect{d}_j}\,A_{ij},
+\end{equation}
+and the face transmissibility is the harmonic mean:
+\begin{equation}
+  \label{eq:trans_harmonic}
+  T_{ij} = \frac{T_i\,T_j}{T_i + T_j}.
+\end{equation}
+
+\subsubsection{Upstream Weighting}
+
+The phase mobility and PVT properties at the face are evaluated at the
+\emph{upstream} cell:
+\begin{equation}
+  \lambda_{\alpha,\mathrm{up}} =
+  \begin{cases}
+    \lambda_{\alpha,i} & \text{if } p_{\alpha,i} - p_{\alpha,j}
+                         - \bar{\rho}_\alpha\,g\,(z_i - z_j) \geq 0,\\
+    \lambda_{\alpha,j} & \text{otherwise}.
+  \end{cases}
+\end{equation}
+
+\subsubsection{Component Flux Assembly}
+
+The discrete component fluxes across face $(i,j)$ are:
+\begin{align}
+  F_{W,ij} &= \frac{1}{B_{w,\mathrm{up}}}\,q_{w,ij}, \\
+  F_{O,ij} &= \frac{1}{B_{o,\mathrm{up}}}\,q_{o,ij}
+             + \frac{R_{v,\mathrm{up}}}{B_{g,\mathrm{up}}}\,q_{g,ij}, \\
+  F_{G,ij} &= \frac{1}{B_{g,\mathrm{up}}}\,q_{g,ij}
+             + \frac{R_{s,\mathrm{up}}}{B_{o,\mathrm{up}}}\,q_{o,ij}.
+\end{align}
+
+%=============================================================================
+\section{Temporal Discretization: Implicit Euler}
+\label{sec:time_discretization}
+%=============================================================================
+
+OPM Flow uses a fully implicit (backward Euler) time discretization. Denoting
+the time level by superscripts $n$ (known) and $n+1$ (unknown), the
+semi-discrete system~\eqref{eq:fv_discrete} becomes:
+
+\begin{equation}
+  \label{eq:fully_implicit}
+  \boxed{
+  \Res_{c,i}^{n+1} \coloneqq
+  V_{p,i}\,\frac{A_{c,i}^{n+1} - A_{c,i}^{n}}{\Delta t}
+  + \sum_{j \in \mathcal{N}(i)} F_{c,ij}^{n+1}
+  - Q_{c,i}^{n+1} = 0,
+  }
+\end{equation}
+for each component $c \in \{W, O, G\}$ and each cell $i = 1,\ldots,N$.
+
+This yields a system of $3N$ nonlinear algebraic equations in $3N$ unknowns
+(the primary variables at time level $n+1$). The full implicit treatment
+ensures unconditional stability but requires solving a nonlinear system at each
+time step.
+
+%=============================================================================
+\section{Newton--Raphson Linearization}
+\label{sec:newton}
+%=============================================================================
+
+\subsection{The Nonlinear System}
+
+Let $\vect{x} \in \mathbb{R}^{3N}$ be the vector of all primary variables at
+time level $n+1$, arranged cell-by-cell:
+\[
+  \vect{x} = \bigl(x_{1,1}, x_{1,2}, x_{1,3},\;
+  x_{2,1}, x_{2,2}, x_{2,3},\;\ldots,\;
+  x_{N,1}, x_{N,2}, x_{N,3}\bigr)\trans,
+\]
+where $x_{i,k}$ is the $k$-th primary variable of cell $i$. Define the
+residual vector:
+\[
+  \vect{R}(\vect{x}) =
+  \bigl(\Res_{W,1}, \Res_{O,1}, \Res_{G,1},\;
+  \Res_{W,2}, \Res_{O,2}, \Res_{G,2},\;\ldots,\;
+  \Res_{W,N}, \Res_{O,N}, \Res_{G,N}\bigr)\trans.
+\]
+
+The fully implicit scheme requires solving $\vect{R}(\vect{x}) = \vect{0}$.
+
+\subsection{Newton Iteration}
+
+Starting from an initial guess $\vect{x}^{(0)}$ (typically the solution at
+time $t^n$), the Newton method iterates:
+\begin{equation}
+  \label{eq:newton}
+  \boxed{
+  \mat{J}^{(k)}\,\delta\vect{x}^{(k)} = -\vect{R}(\vect{x}^{(k)}),
+  \qquad
+  \vect{x}^{(k+1)} = \vect{x}^{(k)} + \omega\,\delta\vect{x}^{(k)},
+  }
+\end{equation}
+where $\mat{J}^{(k)} = \pd{\vect{R}}{\vect{x}}\big|_{\vect{x}^{(k)}}$ is the
+\textbf{Jacobian matrix} and $\omega \in (0, 1]$ is a damping parameter.
+
+\subsection{Jacobian Structure}
+
+The Jacobian $\mat{J}$ is a sparse block matrix of size $N \times N$ with
+$n_{\mathrm{eq}} \times n_{\mathrm{eq}}$ dense blocks ($n_{\mathrm{eq}} = 3$
+for standard three-phase black-oil):
+\begin{equation}
+  \mat{J} = \bigl[J_{ij}\bigr]_{i,j=1}^{N}, \qquad
+  J_{ij} = \pd{\vect{R}_i}{\vect{x}_j} \in \mathbb{R}^{3 \times 3},
+\end{equation}
+where $\vect{R}_i = (\Res_{W,i}, \Res_{O,i}, \Res_{G,i})\trans$ and
+$\vect{x}_j = (x_{j,1}, x_{j,2}, x_{j,3})\trans$.
+
+The sparsity pattern mirrors the grid connectivity: $J_{ij} \neq \mat{0}$ only
+if cells $i$ and $j$ are neighbors or $i = j$.
+
+\subsubsection{Diagonal Block}
+
+For cell $i$, the diagonal block contains contributions from the accumulation
+term, all fluxes through faces of cell $i$, and any source terms:
+\begin{equation}
+  J_{ii} = \frac{V_{p,i}}{\Delta t}\,\pd{A_{c,i}^{n+1}}{\vect{x}_i}
+  + \sum_{j \in \mathcal{N}(i)} \pd{F_{c,ij}^{n+1}}{\vect{x}_i}
+  - \pd{Q_{c,i}^{n+1}}{\vect{x}_i}.
+\end{equation}
+
+\subsubsection{Off-Diagonal Block}
+
+For a neighbor $j \in \mathcal{N}(i)$:
+\begin{equation}
+  J_{ij} = \pd{F_{c,ij}^{n+1}}{\vect{x}_j}.
+\end{equation}
+
+\subsection{Automatic Differentiation}
+
+OPM Flow computes the Jacobian entries via \textbf{forward-mode automatic
+differentiation} (AD). Each scalar quantity is replaced by a ``dual number''
+(an \texttt{Evaluation} object) that carries both its value and its partial
+derivatives with respect to all primary variables of the local stencil. The
+residual and its derivatives are computed \emph{simultaneously} in a single
+pass, guaranteeing exact (to machine precision) Jacobian entries with no
+finite-difference approximation error.
+
+%=============================================================================
+\section{Well Equations}
+\label{sec:wells}
+%=============================================================================
+
+\subsection{Peaceman Well Model}
+
+Each well $w$ perforates a set of reservoir cells. For perforation $p$
+connecting well $w$ to reservoir cell $i_p$, the volumetric flow rate of phase
+$\alpha$ at reservoir conditions is:
+\begin{equation}
+  \label{eq:peaceman}
+  q_{\alpha,p} = \mathrm{WI}_p\,\lambda_{\alpha,i_p}\,
+  \left(p_{\alpha,i_p} - p_{w,p}\right),
+\end{equation}
+where $\mathrm{WI}_p$ is the \textbf{Peaceman well index} (incorporating
+wellbore radius, skin factor, and grid geometry) and $p_{w,p}$ is the wellbore
+pressure at the perforation depth.
+
+The wellbore pressure at perforation $p$ is related to the bottom-hole pressure
+$p_{\mathrm{bhp}}$ by the hydrostatic gradient within the wellbore:
+\begin{equation}
+  p_{w,p} = p_{\mathrm{bhp}} + \bar{\rho}_w\,g\,(z_p - z_{\mathrm{ref}}),
+\end{equation}
+where $\bar{\rho}_w$ is the average fluid density in the wellbore segment and
+$z_{\mathrm{ref}}$ is the reference depth.
+
+\subsection{Well Primary Variables}
+
+For a standard (non-multisegment) well, the primary unknowns are:
+\begin{equation}
+  \vect{x}_w = \bigl(p_{\mathrm{bhp}},\; f_W,\; f_O,\; f_G\bigr)\trans
+  \in \mathbb{R}^{n_w},
+\end{equation}
+where $n_w = n_{\mathrm{eq}} + 1 = 4$ for three-phase black-oil, and $f_c$
+are the surface volume fractions of each component in the total well stream.
+
+\subsection{Well Equations}
+
+Each well contributes $n_w$ equations:
+\begin{enumerate}[nosep]
+  \item \textbf{Component mass balance} ($n_{\mathrm{eq}}$ equations): for
+        each component $c$,
+        \begin{equation}
+          r_{w,c} = Q_{w,c}^{\mathrm{target}}
+          - \sum_{p \in \mathcal{P}(w)} q_{c,p} = 0,
+        \end{equation}
+        where $q_{c,p}$ is the surface-volume rate of component $c$ through
+        perforation $p$.
+  \item \textbf{Control equation} (1 equation): either a BHP constraint
+        $p_{\mathrm{bhp}} = p_{\mathrm{bhp}}^{\mathrm{target}}$, or a rate
+        constraint $Q_{w}^{\mathrm{total}} = Q^{\mathrm{target}}$, etc.
+\end{enumerate}
+
+\subsection{Coupled Reservoir--Well System}
+
+The well equations couple to the reservoir equations, forming the saddle-point-like system:
+
+\begin{equation}
+  \label{eq:coupled_system}
+  \boxed{
+  \underbrace{
+  \begin{pmatrix}
+    \mat{A} & \mat{C}\trans \\[4pt]
+    \mat{B} & \mat{D}
+  \end{pmatrix}
+  }_{\mat{M}}
+  \begin{pmatrix}
+    \delta\vect{x}_r \\[4pt]
+    \delta\vect{x}_w
+  \end{pmatrix}
+  =
+  \begin{pmatrix}
+    \vect{r}_r \\[4pt]
+    \vect{r}_w
+  \end{pmatrix},
+  }
+\end{equation}
+where:
+\begin{itemize}[nosep]
+  \item $\mat{A} \in \mathbb{R}^{3N \times 3N}$: reservoir Jacobian
+        ($N$ blocks of size $3 \times 3$, sparse).
+  \item $\mat{B} \in \mathbb{R}^{n_w N_w \times 3N}$: well-to-reservoir
+        coupling (derivatives of well equations w.r.t.\ reservoir variables).
+        Each block is $n_w \times n_{\mathrm{eq}}$, non-zero only at
+        perforated cells.
+  \item $\mat{C}\trans \in \mathbb{R}^{3N \times n_w N_w}$: reservoir-to-well
+        coupling (derivatives of reservoir equations w.r.t.\ well variables).
+        Each block is $n_{\mathrm{eq}} \times n_w$, non-zero only at
+        perforated cells.
+  \item $\mat{D} \in \mathbb{R}^{n_w N_w \times n_w N_w}$: well diagonal
+        (derivatives of well equations w.r.t.\ well variables). Block-diagonal
+        with $N_w$ blocks of size $n_w \times n_w$.
+  \item $N_w$: number of wells.
+\end{itemize}
+
+%=============================================================================
+\section{Well Contribution Strategies:\\
+\texttt{--matrix-add-well-contributions}}
+\label{sec:well_contributions}
+%=============================================================================
+
+OPM Flow provides two fundamentally different strategies for handling the
+well--reservoir coupling in the linear solver. Both are mathematically
+equivalent (they solve the same Newton system), but they differ in how the
+coupling is represented in the linear algebra.
+
+\subsection{Strategy 1: Operator-Based Schur Complement
+(\texttt{=false}, default)}
+\label{sec:well_false}
+
+When \texttt{--matrix-add-well-contributions=false}, the well DOFs are
+\emph{eliminated} via a Schur complement, but the elimination is applied
+\textbf{implicitly through a custom linear operator} rather than by modifying
+the matrix.
+
+\subsubsection{Schur Complement Derivation}
+
+From the coupled system~\eqref{eq:coupled_system}, the second block row gives:
+\begin{equation}
+  \mat{B}\,\delta\vect{x}_r + \mat{D}\,\delta\vect{x}_w = \vect{r}_w
+  \quad\Longrightarrow\quad
+  \delta\vect{x}_w = \mat{D}\inv\!\left(\vect{r}_w
+  - \mat{B}\,\delta\vect{x}_r\right).
+\end{equation}
+
+Substituting into the first block row:
+\begin{equation}
+  \mat{A}\,\delta\vect{x}_r
+  + \mat{C}\trans\mat{D}\inv\!\left(\vect{r}_w
+  - \mat{B}\,\delta\vect{x}_r\right) = \vect{r}_r.
+\end{equation}
+
+Rearranging:
+\begin{equation}
+  \label{eq:schur_system}
+  \boxed{
+  \underbrace{\bigl(\mat{A}
+  - \mat{C}\trans\mat{D}\inv\mat{B}\bigr)}_{\hat{\mat{A}}}\,
+  \delta\vect{x}_r
+  = \underbrace{\vect{r}_r
+  - \mat{C}\trans\mat{D}\inv\vect{r}_w}_{\hat{\vect{r}}}.
+  }
+\end{equation}
+
+This is the \textbf{Schur complement system}, a reduced system of size $3N$
+involving only reservoir unknowns.
+
+\subsubsection{Implementation via Linear Operator}
+
+Rather than forming $\hat{\mat{A}}$ explicitly (which would destroy sparsity),
+OPM wraps the matrix-vector product in a custom operator:
+\begin{equation}
+  \hat{\mat{A}}\,\vect{v}
+  = \mat{A}\,\vect{v}
+  - \mat{C}\trans\mat{D}\inv\mat{B}\,\vect{v}.
+\end{equation}
+
+The \texttt{WellModelMatrixAdapter} implements this: given input $\vect{v}$,
+it computes $\vect{y} = \mat{A}\,\vect{v}$, then for each well independently
+computes $\mat{C}\trans\mat{D}\inv\mat{B}\,\vect{v}$ and subtracts it from
+$\vect{y}$.
+
+The right-hand side is modified once before the solve:
+\begin{equation}
+  \hat{\vect{r}} = \vect{r}_r
+  - \mat{C}\trans\mat{D}\inv\vect{r}_w.
+\end{equation}
+
+After solving for $\delta\vect{x}_r$, the well solution is recovered:
+\begin{equation}
+  \label{eq:well_recovery}
+  \delta\vect{x}_w = \mat{D}\inv\!\left(\vect{r}_w
+  - \mat{B}\,\delta\vect{x}_r\right).
+\end{equation}
+
+\subsubsection{Properties}
+
+\begin{itemize}[nosep]
+  \item The stored matrix $\mat{A}$ retains its original sparsity (grid-based
+        connectivity only).
+  \item Each Krylov iteration requires an extra $O(N_{\mathrm{perf}})$
+        computation per well for the implicit Schur complement product.
+  \item The preconditioner sees only $\mat{A}$, not $\hat{\mat{A}}$. This is
+        an approximation, but it preserves the sparsity of the
+        preconditioning matrix.
+  \item Enables the \texttt{cprw} preconditioner, which extends the coarse
+        pressure system with BHP DOFs.
+\end{itemize}
+
+\subsection{Strategy 2: Explicit Schur Complement
+(\texttt{=true})}
+\label{sec:well_true}
+
+When \texttt{--matrix-add-well-contributions=true}, the Schur complement
+$-\mat{C}\trans\mat{D}\inv\mat{B}$ is \textbf{explicitly computed and added}
+to the reservoir matrix $\mat{A}$.
+
+\subsubsection{Matrix Modification}
+
+For each well $w$ with perforations at cells $\{i_1, i_2, \ldots, i_{n_p}\}$:
+\begin{equation}
+  A_{i_p, i_q} \;\mathrel{-}=\; C_{i_p}\trans D_w\inv B_{i_q},
+  \qquad \forall\; p,q = 1,\ldots,n_p.
+\end{equation}
+
+This introduces \textbf{fill-in}: all pairs of cells perforated by the same
+well become coupled in $\hat{\mat{A}}$, even if they are not grid neighbors.
+For a well with $n_p$ perforations, this adds up to $n_p^2$ new non-zero
+blocks.
+
+\subsubsection{Properties}
+
+\begin{itemize}[nosep]
+  \item The matrix $\hat{\mat{A}}$ is the exact Schur complement---the
+        matrix-vector product is a standard sparse \texttt{SpMV}.
+  \item The preconditioner operates on the true Schur complement matrix,
+        which is more accurate.
+  \item Increased matrix density: for a well with 50 perforations, up to
+        $50^2 = 2500$ additional non-zero blocks are introduced.
+  \item The linear operator reduces to a standard
+        \texttt{MatrixAdapter}---no per-iteration well computation.
+  \item The \texttt{cprw} preconditioner is \emph{not} available with this
+        option (the well operator has been folded into the matrix).
+\end{itemize}
+
+\subsection{Summary Comparison}
+
+\begin{center}
+\begin{tabular}{lcc}
+  \toprule
+  & \texttt{=false} (operator) & \texttt{=true} (explicit) \\
+  \midrule
+  Matrix stored         & $\mat{A}$ (original sparsity) & $\hat{\mat{A}} = \mat{A} - C\trans D\inv B$ \\
+  Matrix-vector product & $\mat{A}\vect{v} - C\trans D\inv B\,\vect{v}$ & $\hat{\mat{A}}\,\vect{v}$ \\
+  Preconditioner input  & $\mat{A}$ (approximate)       & $\hat{\mat{A}}$ (exact) \\
+  Fill-in               & None                          & $O(n_p^2)$ per well \\
+  \texttt{cprw} support & Yes                           & No \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+%=============================================================================
+\section{The Linear System}
+\label{sec:linear_system}
+%=============================================================================
+
+At each Newton iteration~$k$, we must solve:
+\begin{equation}
+  \mat{J}\,\delta\vect{x} = -\vect{r},
+\end{equation}
+where $\mat{J} \in \mathbb{R}^{3N \times 3N}$ (or $\hat{\mat{A}}$ after well
+elimination) is large, sparse, non-symmetric, and indefinite. Direct methods
+are prohibitively expensive for realistic reservoir models ($N \sim 10^5$--$10^7$
+cells), so we employ Krylov subspace methods with preconditioning.
+
+\subsection{Preconditioned System}
+
+Given a preconditioner $\mat{P} \approx \mat{J}$, we solve the
+\emph{right-preconditioned} system:
+\begin{equation}
+  \mat{J}\,\mat{P}\inv\,\vect{y} = -\vect{r},
+  \qquad \delta\vect{x} = \mat{P}\inv\,\vect{y},
+\end{equation}
+or the \emph{left-preconditioned} system:
+\begin{equation}
+  \mat{P}\inv\mat{J}\,\delta\vect{x} = -\mat{P}\inv\vect{r}.
+\end{equation}
+
+%=============================================================================
+\section{Krylov Subspace Solvers}
+\label{sec:krylov}
+%=============================================================================
+
+\subsection{Krylov Subspaces}
+
+Given a matrix $\mat{A} \in \mathbb{R}^{n \times n}$ and a vector
+$\vect{v} \in \mathbb{R}^n$, the \textbf{Krylov subspace} of order $m$ is:
+\begin{equation}
+  \mathcal{K}_m(\mat{A}, \vect{v}) = \mathrm{span}\bigl\{
+  \vect{v},\; \mat{A}\vect{v},\; \mat{A}^2\vect{v},\;
+  \ldots,\; \mat{A}^{m-1}\vect{v}\bigr\}.
+\end{equation}
+
+\subsection{GMRES (Generalized Minimal Residual)}
+\label{sec:gmres}
+
+GMRES \cite{saad1986gmres} solves $\mat{A}\vect{x} = \vect{b}$ by minimizing
+the residual norm over the Krylov subspace.
+
+\subsubsection{Arnoldi Process}
+
+GMRES constructs an orthonormal basis $\{\vect{v}_1, \ldots, \vect{v}_m\}$ of
+$\mathcal{K}_m(\mat{A}, \vect{r}_0)$ via the Arnoldi process.
+
+Let $\vect{r}_0 = \vect{b} - \mat{A}\vect{x}_0$, $\beta = \norm{\vect{r}_0}_2$,
+$\vect{v}_1 = \vect{r}_0/\beta$.
+
+\medskip\noindent\textbf{Algorithm: Arnoldi Process}
+\begin{quote}
+\textbf{for} $j = 1, 2, \ldots, m$ \textbf{do}\\
+\quad $\vect{w} \gets \mat{A}\,\vect{v}_j$\\
+\quad \textbf{for} $i = 1, 2, \ldots, j$ \textbf{do}\\
+\quad\quad $h_{i,j} \gets \inner{\vect{w}}{\vect{v}_i}$\\
+\quad\quad $\vect{w} \gets \vect{w} - h_{i,j}\,\vect{v}_i$\\
+\quad \textbf{end for}\\
+\quad $h_{j+1,j} \gets \norm{\vect{w}}_2$\\
+\quad $\vect{v}_{j+1} \gets \vect{w} / h_{j+1,j}$\\
+\textbf{end for}
+\end{quote}
+
+This produces the Arnoldi relation:
+\begin{equation}
+  \label{eq:arnoldi_relation}
+  \mat{A}\,\mat{V}_m = \mat{V}_{m+1}\,\bar{\mat{H}}_m,
+\end{equation}
+where $\mat{V}_m = [\vect{v}_1, \ldots, \vect{v}_m] \in \mathbb{R}^{n \times m}$,
+$\mat{V}_{m+1} = [\vect{v}_1, \ldots, \vect{v}_{m+1}] \in \mathbb{R}^{n \times (m+1)}$,
+and $\bar{\mat{H}}_m \in \mathbb{R}^{(m+1) \times m}$ is an upper Hessenberg
+matrix.
+
+\subsubsection{Minimization Problem}
+
+Any vector in $\vect{x}_0 + \mathcal{K}_m(\mat{A}, \vect{r}_0)$ can be
+written as $\vect{x}_m = \vect{x}_0 + \mat{V}_m\,\vect{y}$ for some
+$\vect{y} \in \mathbb{R}^m$. The residual is:
+\begin{align}
+  \vect{r}_m &= \vect{b} - \mat{A}\vect{x}_m
+  = \vect{r}_0 - \mat{A}\mat{V}_m\,\vect{y}
+  = \beta\vect{v}_1 - \mat{V}_{m+1}\bar{\mat{H}}_m\,\vect{y} \notag \\
+  &= \mat{V}_{m+1}\!\left(\beta\vect{e}_1
+    - \bar{\mat{H}}_m\,\vect{y}\right).
+\end{align}
+
+Since $\mat{V}_{m+1}$ has orthonormal columns:
+\begin{equation}
+  \norm{\vect{r}_m}_2
+  = \norm{\beta\vect{e}_1 - \bar{\mat{H}}_m\,\vect{y}}_2.
+\end{equation}
+
+GMRES chooses $\vect{y}$ to \textbf{minimize} this:
+\begin{equation}
+  \label{eq:gmres_min}
+  \boxed{
+  \vect{y}_m = \arg\min_{\vect{y} \in \mathbb{R}^m}
+  \norm{\beta\vect{e}_1 - \bar{\mat{H}}_m\,\vect{y}}_2.
+  }
+\end{equation}
+
+This is a small $(m+1) \times m$ least-squares problem, efficiently solved
+using Givens rotations applied to $\bar{\mat{H}}_m$.
+
+\subsubsection{Solution Update}
+
+\begin{equation}
+  \vect{x}_m = \vect{x}_0 + \mat{V}_m\,\vect{y}_m.
+\end{equation}
+
+\subsubsection{Right-Preconditioned GMRES}
+
+When a preconditioner $\mat{P} \approx \mat{A}$ is available, GMRES is applied
+to the right-preconditioned system $\mat{A}\mat{P}\inv\vect{y} = \vect{b}$,
+with $\vect{x} = \mat{P}\inv\vect{y}$. The Arnoldi process builds an
+orthonormal basis of
+$\mathcal{K}_m(\mat{A}\mat{P}\inv, \vect{r}_0)$ instead of
+$\mathcal{K}_m(\mat{A}, \vect{r}_0)$.
+
+\medskip\noindent\textbf{Algorithm: Right-Preconditioned GMRES}
+\begin{quote}
+Choose $\vect{x}_0$;\; $\vect{r}_0 = \vect{b} - \mat{A}\vect{x}_0$;\;
+$\beta = \norm{\vect{r}_0}_2$;\; $\vect{v}_1 = \vect{r}_0/\beta$\\[4pt]
+\textbf{for} $j = 1, 2, \ldots, m$ \textbf{do}\\
+\quad $\vect{z}_j = \mat{P}\inv\vect{v}_j$
+      \hfill\textit{(preconditioner application)}\\
+\quad $\vect{w} = \mat{A}\,\vect{z}_j$
+      \hfill\textit{(matrix-vector product)}\\
+\quad \textbf{for} $i = 1, 2, \ldots, j$ \textbf{do}
+      \hfill\textit{(Arnoldi orthogonalization)}\\
+\quad\quad $h_{i,j} = \inner{\vect{w}}{\vect{v}_i}$\\
+\quad\quad $\vect{w} = \vect{w} - h_{i,j}\,\vect{v}_i$\\
+\quad \textbf{end for}\\
+\quad $h_{j+1,j} = \norm{\vect{w}}_2$;\;
+      $\vect{v}_{j+1} = \vect{w}/h_{j+1,j}$\\
+\textbf{end for}\\[4pt]
+Solve the least-squares problem:
+$\vect{y}_m = \arg\min_{\vect{y}} \norm{\beta\vect{e}_1
+  - \bar{\mat{H}}_m\vect{y}}_2$\\
+$\vect{x}_m = \vect{x}_0
+  + \mat{P}\inv\!\left(\mat{V}_m\,\vect{y}_m\right)$
+  \hfill\textit{(final preconditioner application)}
+\end{quote}
+
+The key difference from unpreconditioned GMRES is that each Arnoldi step
+applies $\mat{A}\mat{P}\inv$ rather than $\mat{A}$ alone. The Arnoldi
+relation becomes:
+\begin{equation}
+  \mat{A}\mat{P}\inv\mat{V}_m = \mat{V}_{m+1}\,\bar{\mat{H}}_m,
+\end{equation}
+and the residual satisfies $\vect{r}_m = \vect{b} - \mat{A}\vect{x}_m
+= \mat{V}_{m+1}(\beta\vect{e}_1 - \bar{\mat{H}}_m\vect{y}_m)$, so the
+minimization property and monotone convergence are preserved in the
+\emph{unpreconditioned} residual norm.
+
+\begin{remark}
+In right preconditioning, the convergence is monitored in terms of the true
+(unpreconditioned) residual $\norm{\vect{b} - \mat{A}\vect{x}_m}_2$, which is
+directly available from the least-squares problem. This is in contrast to left
+preconditioning, where the algorithm minimizes
+$\norm{\mat{P}\inv(\vect{b} - \mat{A}\vect{x}_m)}_2$, which may not
+correlate well with the true residual norm.
+\end{remark}
+
+\subsubsection{Restarted GMRES}
+
+Full GMRES requires storing $m$ basis vectors, where $m$ can grow up to $n$.
+\textbf{Restarted GMRES(k)} limits the Krylov subspace to dimension $k$
+(OPM default: $k=15$), then restarts with the current approximate solution:
+
+\medskip\noindent\textbf{Algorithm: Restarted GMRES($k$)}
+\begin{quote}
+Choose $\vect{x}_0$, set $\vect{r}_0 = \vect{b} - \mat{A}\vect{x}_0$\\
+\textbf{while} $\norm{\vect{r}_0}_2 > \varepsilon \cdot \norm{\vect{b}}_2$ \textbf{do}\\
+\quad Run $k$ iterations of GMRES starting from $\vect{x}_0$\\
+\quad $\vect{x}_0 \gets \vect{x}_k$ \quad (restart)\\
+\quad $\vect{r}_0 \gets \vect{b} - \mat{A}\vect{x}_0$\\
+\textbf{end while}
+\end{quote}
+
+\begin{remark}
+Restarting sacrifices the global optimality of full GMRES. The residual is
+minimized over each $k$-dimensional subspace independently, but not over the
+union of all subspaces across restarts. This can lead to stagnation for
+difficult problems.
+\end{remark}
+
+\subsubsection{Flexible GMRES (FGMRES)}
+
+When the preconditioner $\mat{P}$ changes between iterations (e.g., because
+it depends on the current iterate), standard GMRES is not applicable.
+\textbf{FGMRES} \cite{saad1993fgmres} stores both the Krylov basis
+$\mat{V}_m$ and the preconditioned vectors $\mat{Z}_m$ separately:
+
+\begin{enumerate}[nosep]
+  \item Compute $\vect{z}_j = \mat{P}_j\inv\vect{v}_j$ (preconditioner may
+        vary).
+  \item Compute $\vect{w} = \mat{A}\vect{z}_j$ and orthogonalize against
+        $\{\vect{v}_1, \ldots, \vect{v}_j\}$.
+  \item Solution: $\vect{x}_m = \vect{x}_0 + \mat{Z}_m\,\vect{y}_m$.
+\end{enumerate}
+
+This doubles the storage requirement ($\mat{V}_m$ and $\mat{Z}_m$) but allows
+variable preconditioning---essential when the preconditioner itself uses an
+iterative method.
+
+\subsubsection{GMRES Properties}
+
+\begin{itemize}[nosep]
+  \item \textbf{Optimality}: minimizes $\norm{\vect{r}_m}_2$ over
+        $\vect{x}_0 + \mathcal{K}_m$.
+  \item \textbf{Monotone convergence}: $\norm{\vect{r}_{m+1}}_2 \leq
+        \norm{\vect{r}_m}_2$ (before restart).
+  \item \textbf{Storage}: $O(m \cdot n)$ for $m$ iterations.
+  \item \textbf{Work per iteration}: one matrix-vector product, one
+        preconditioner application, $O(mn)$ for orthogonalization.
+  \item \textbf{Applies to}: any nonsingular system (no symmetry required).
+\end{itemize}
+
+\subsection{BiCGSTAB (Biconjugate Gradient Stabilized)}
+\label{sec:bicgstab}
+
+BiCGSTAB \cite{vandervorst1992bicgstab} is based on the biconjugate gradient
+(BiCG) method but avoids the erratic convergence of BiCG by incorporating a
+stabilization step.
+
+\subsubsection{Derivation from BiCG Polynomials}
+
+In BiCG, the residual at step $m$ satisfies $\vect{r}_m = P_m(\mat{A})\,\vect{r}_0$,
+where $P_m$ is a polynomial of degree $m$ with $P_m(0) = 1$. BiCGSTAB
+modifies this to:
+\begin{equation}
+  \vect{r}_m = Q_m(\mat{A})\,P_m(\mat{A})\,\vect{r}_0,
+\end{equation}
+where $Q_m(\mat{A}) = \prod_{j=1}^{m}(I - \omega_j\mat{A})$ is a product of
+first-degree stabilization polynomials. The parameters $\omega_j$ are chosen
+to minimize $\norm{\vect{r}_m}_2$ at each step.
+
+\subsubsection{Incorporating Right Preconditioning}
+
+To solve $\mat{A}\vect{x} = \vect{b}$ with a preconditioner
+$\mat{P} \approx \mat{A}$, we apply BiCGSTAB to the right-preconditioned
+system:
+\begin{equation}
+  \mat{A}\mat{P}\inv\,\vect{y} = \vect{b}, \qquad \vect{x} = \mat{P}\inv\vect{y}.
+\end{equation}
+
+In the unpreconditioned algorithm, each iteration involves two key
+matrix-vector products: $\vect{v}_m = \mat{A}\,\vect{p}_m$ and
+$\vect{t} = \mat{A}\,\vect{s}$. With right preconditioning, the operator
+$\mat{A}$ is replaced by $\mat{A}\mat{P}\inv$, so these become:
+\begin{equation}
+  \vect{v}_m = \mat{A}\mat{P}\inv\vect{p}_m
+  = \mat{A}\,\hat{\vect{p}},
+  \qquad
+  \vect{t} = \mat{A}\mat{P}\inv\vect{s}
+  = \mat{A}\,\hat{\vect{s}},
+\end{equation}
+where $\hat{\vect{p}} = \mat{P}\inv\vect{p}_m$ and
+$\hat{\vect{s}} = \mat{P}\inv\vect{s}$ are the preconditioned search
+directions. Each matrix-vector product is thus split into a preconditioner
+solve followed by a sparse matrix-vector multiplication.
+
+The polynomial interpretation extends accordingly. For the right-preconditioned
+operator $\tilde{\mat{A}} = \mat{A}\mat{P}\inv$, the residual satisfies:
+\begin{equation}
+  \vect{r}_m = Q_m(\tilde{\mat{A}})\,P_m(\tilde{\mat{A}})\,\vect{r}_0,
+\end{equation}
+and the solution update is accumulated in the original variable space via:
+\begin{equation}
+  \vect{x}_m = \vect{x}_0
+  + \mat{P}\inv\!\left(\sum_{j=1}^{m} \alpha_j\,\vect{p}_j
+  + \omega_j\,\vect{s}_j\right)
+  = \vect{x}_0
+  + \sum_{j=1}^{m} \alpha_j\,\hat{\vect{p}}_j
+  + \omega_j\,\hat{\vect{s}}_j.
+\end{equation}
+
+This means the solution iterate $\vect{x}_m$ is built from the
+\emph{preconditioned} directions $\hat{\vect{p}}_j$ and $\hat{\vect{s}}_j$,
+while the residual recurrence operates on the \emph{unpreconditioned} residuals
+$\vect{r}_m = \vect{b} - \mat{A}\vect{x}_m$. The convergence is therefore
+monitored in the true residual norm, as in right-preconditioned GMRES.
+
+The stabilization parameter $\omega_m$ is chosen to minimize the true residual
+after the stabilization half-step:
+\begin{equation}
+  \omega_m = \arg\min_{\omega} \norm{\vect{s} - \omega\,\vect{t}}_2
+  = \frac{\inner{\vect{t}}{\vect{s}}}{\inner{\vect{t}}{\vect{t}}},
+\end{equation}
+where $\vect{s} = \vect{r}_{m-1} - \alpha\,\mat{A}\hat{\vect{p}}$ is the
+intermediate residual after the BiCG half-step and
+$\vect{t} = \mat{A}\hat{\vect{s}}$.
+
+\subsubsection{Algorithm}
+
+\medskip\noindent\textbf{Algorithm: Right-Preconditioned BiCGSTAB}
+\begin{quote}
+Choose $\vect{x}_0$;\; $\vect{r}_0 = \vect{b} - \mat{A}\vect{x}_0$;\;
+choose $\hat{\vect{r}}_0$ with
+$\inner{\hat{\vect{r}}_0}{\vect{r}_0} \neq 0$
+(typically $\hat{\vect{r}}_0 = \vect{r}_0$)\\
+$\rho_0 = 1$,\; $\alpha = 1$,\; $\omega_0 = 1$,\;
+$\vect{v}_0 = \vect{0}$,\; $\vect{p}_0 = \vect{0}$\\[4pt]
+\textbf{for} $m = 1, 2, \ldots$ \textbf{do}\\
+\quad $\rho_m = \inner{\hat{\vect{r}}_0}{\vect{r}_{m-1}}$\\
+\quad $\beta = (\rho_m / \rho_{m-1}) \cdot (\alpha / \omega_{m-1})$\\
+\quad $\vect{p}_m = \vect{r}_{m-1}
+       + \beta\,(\vect{p}_{m-1} - \omega_{m-1}\,\vect{v}_{m-1})$\\
+\quad $\hat{\vect{p}} = \mat{P}\inv\vect{p}_m$
+       \hfill\textit{(preconditioner application)}\\
+\quad $\vect{v}_m = \mat{A}\,\hat{\vect{p}}$
+       \hfill\textit{(matrix-vector product 1)}\\
+\quad $\alpha = \rho_m / \inner{\hat{\vect{r}}_0}{\vect{v}_m}$\\
+\quad $\vect{s} = \vect{r}_{m-1} - \alpha\,\vect{v}_m$\\
+\quad \textbf{if} $\norm{\vect{s}}_2 < \varepsilon$ \textbf{then}
+       $\vect{x}_m = \vect{x}_{m-1} + \alpha\,\hat{\vect{p}}$;\; \textbf{return}\\
+\quad $\hat{\vect{s}} = \mat{P}\inv\vect{s}$
+       \hfill\textit{(preconditioner application)}\\
+\quad $\vect{t} = \mat{A}\,\hat{\vect{s}}$
+       \hfill\textit{(matrix-vector product 2)}\\
+\quad $\omega_m = \inner{\vect{t}}{\vect{s}} / \inner{\vect{t}}{\vect{t}}$\\
+\quad $\vect{x}_m = \vect{x}_{m-1} + \alpha\,\hat{\vect{p}}
+       + \omega_m\,\hat{\vect{s}}$\\
+\quad $\vect{r}_m = \vect{s} - \omega_m\,\vect{t}$\\
+\textbf{end for}
+\end{quote}
+
+\subsubsection{BiCGSTAB Properties}
+
+\begin{itemize}[nosep]
+  \item \textbf{Storage}: $O(n)$---only a fixed number of vectors
+        (approximately~7), independent of iteration count.
+  \item \textbf{Work per iteration}: \emph{two} matrix-vector products and
+        \emph{two} preconditioner applications per iteration.
+  \item \textbf{Convergence}: not monotone; the residual norm can oscillate.
+        Each iteration effectively corresponds to \emph{two} BiCG steps.
+  \item \textbf{Breakdown}: can fail if $\rho_m = 0$ (BiCG breakdown) or
+        $\omega_m = 0$ (stabilization breakdown).
+  \item \textbf{No optimality}: unlike GMRES, BiCGSTAB does not minimize any
+        norm over the Krylov subspace.
+\end{itemize}
+
+\subsection{Comparison: GMRES vs.\ BiCGSTAB}
+
+\begin{center}
+\begin{tabular}{lcc}
+  \toprule
+  \textbf{Property} & \textbf{GMRES($k$)} & \textbf{BiCGSTAB} \\
+  \midrule
+  Optimality        & Minimizes $\norm{\vect{r}}_2$ in $\mathcal{K}_k$ & No optimality \\
+  Convergence       & Monotone (within restart cycle) & Non-monotone \\
+  Memory            & $O(kn)$ & $O(n)$ \\
+  MatVecs / iter    & 1 & 2 \\
+  Precond.\ apps / iter & 1 & 2 \\
+  Restart needed    & Yes (every $k$ iters) & No \\
+  Variable preconditioning & FGMRES only & Not standard \\
+  Robustness        & Higher & Lower (breakdown possible) \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+In OPM Flow, BiCGSTAB is the default solver. GMRES (with restart=15) or
+FGMRES are alternatives selected via the solver configuration JSON.
+
+%=============================================================================
+\section{Preconditioning}
+\label{sec:preconditioners}
+%=============================================================================
+
+\subsection{ILU(0) --- Incomplete LU Factorization}
+
+Given $\mat{A}$, ILU(0) computes factors $\mat{L}$ and $\mat{U}$ such that
+$\mat{A} \approx \mat{L}\mat{U}$, where $\mat{L}$ is unit lower triangular
+and $\mat{U}$ is upper triangular, with the constraint that the sparsity
+pattern of $\mat{L} + \mat{U}$ matches that of $\mat{A}$ (no fill-in allowed).
+
+For block systems, ILU(0) operates on the $3 \times 3$ blocks, performing
+dense $3 \times 3$ inversions for the diagonal pivots.
+
+Application: $\mat{P}\inv\vect{v} = \mat{U}\inv\mat{L}\inv\vect{v}$ via
+forward/backward block-triangular solves.
+
+\subsection{DILU --- Block-Diagonal Incomplete LU}
+
+DILU is a simplified variant of ILU(0) that only modifies the diagonal blocks.
+For a block matrix $\mat{A}$ with blocks $A_{ij}$:
+
+\begin{equation}
+  \tilde{D}_i = A_{ii}
+  - \sum_{\substack{j < i \\ j \in \mathcal{N}(i)}}
+    A_{ij}\,\tilde{D}_j\inv\,A_{ji},
+\end{equation}
+
+The preconditioner is:
+$\mat{P} = (\mat{D}_L + \mat{L})\,\mat{D}_L\inv\,(\mat{D}_L + \mat{U})$,
+where $\mat{D}_L = \mathrm{diag}(\tilde{D}_1, \ldots, \tilde{D}_N)$,
+$\mat{L}$ is the strict lower part of $\mat{A}$, and $\mat{U}$ is the strict
+upper part. DILU is cheaper than ILU(0) and more parallelizable since the
+diagonal computation is the only data dependency.
+
+\subsection{CPR --- Constrained Pressure Residual}
+\label{sec:cpr}
+
+CPR is a two-level preconditioner designed to exploit the elliptic nature of
+the pressure equation within the coupled system.
+
+\subsubsection{Pressure Extraction via Quasi-IMPES Weights}
+
+The key idea is to extract a scalar pressure equation from the block system.
+Define a weight vector $\vect{w}_i \in \mathbb{R}^{n_{\mathrm{eq}}}$ for each
+cell $i$. The \textbf{quasi-IMPES} weights are computed by solving:
+\begin{equation}
+  \label{eq:quasiimpes}
+  A_{ii}\trans\,\vect{w}_i = \vect{e}_p,
+\end{equation}
+where $\vect{e}_p$ is the unit vector corresponding to the pressure unknown
+index. That is, $\vect{w}_i = A_{ii}^{-\mathsf{T}}\,\vect{e}_p$.
+
+Alternatively, \textbf{true-IMPES} weights use analytically derived
+coefficients based on PVT properties:
+\begin{equation}
+  w_W = \frac{1}{B_w}, \qquad
+  w_O = \frac{1/B_o - R_s/B_g}{1 - R_s R_v}, \qquad
+  w_G = \frac{1/B_g - R_v/B_o}{1 - R_s R_v}.
+\end{equation}
+
+\subsubsection{Coarse Pressure System}
+
+The scalar pressure matrix $\mat{A}_p$ is constructed by applying the weights
+to the block system:
+\begin{equation}
+  (A_p)_{ij} = \vect{w}_i\trans\,A_{ij}\,\vect{e}_p
+  = \sum_{c=1}^{n_{\mathrm{eq}}} w_{i,c}\,(A_{ij})_{c,p},
+\end{equation}
+where $p$ is the column index of the pressure variable in each block.
+
+This produces a scalar (1$\times$1 block) sparse matrix of size $N \times N$
+with the same sparsity pattern as the original block matrix.
+
+\subsubsection{Two-Level Algorithm}
+
+\medskip\noindent\textbf{Algorithm: CPR Preconditioner Application}
+($\vect{v} = \mat{M}_{\mathrm{CPR}}\inv\,\vect{r}$)
+\begin{quote}
+\textbf{Stage 1: Coarse pressure solve}\\
+\quad Extract pressure residual: $r_p = \mat{R}\,\vect{r}$,
+       where $\mat{R}$ is the restriction (weight) operator\\
+\quad Solve (approximately): $\mat{A}_p\,\delta p = r_p$
+       using AMG or direct solver\\
+\quad Prolongate: $\vect{v}_1 = \mat{P}\,\delta p$,
+       where $\mat{P}$ inserts pressure corrections into the block vector\\[4pt]
+\textbf{Stage 2: Fine-level smoothing}\\
+\quad Update residual: $\vect{r}' = \vect{r} - \mat{A}\,\vect{v}_1$\\
+\quad Apply smoother (ILU0 or DILU): $\vect{v}_2 = \mat{S}\inv\vect{r}'$\\
+\quad $\vect{v} = \vect{v}_1 + \vect{v}_2$
+\end{quote}
+
+The restriction operator $\mat{R}$ maps a block vector to a scalar vector
+using the quasi-IMPES weights:
+\begin{equation}
+  (\mat{R}\,\vect{r})_i = \vect{w}_i\trans\,\vect{r}_i
+  = \sum_{c=1}^{n_{\mathrm{eq}}} w_{i,c}\,r_{i,c}.
+\end{equation}
+
+The prolongation operator $\mat{P}$ maps a scalar pressure correction to a
+block vector by inserting it into the pressure component:
+\begin{equation}
+  (\mat{P}\,\delta p)_i = \delta p_i\,\vect{e}_p.
+\end{equation}
+
+\subsection{CPRW --- CPR with Well BHP Extension}
+
+When \texttt{--matrix-add-well-contributions=false}, the CPRW preconditioner
+extends the coarse pressure system with well BHP DOFs. The coarse system
+becomes:
+\begin{equation}
+  \begin{pmatrix}
+    \mat{A}_p & \mat{C}_p\trans \\
+    \mat{B}_p & \mat{D}_p
+  \end{pmatrix}
+  \begin{pmatrix}
+    \delta p \\
+    \delta p_{\mathrm{bhp}}
+  \end{pmatrix}
+  =
+  \begin{pmatrix}
+    r_p \\
+    r_{p,w}
+  \end{pmatrix},
+\end{equation}
+where $\mat{B}_p$, $\mat{C}_p\trans$, and $\mat{D}_p$ are the pressure rows
+of the well coupling matrices, extracted via $\vect{w}\trans(\cdot)\vect{e}_p$.
+
+%=============================================================================
+\section{SYSTEM\_CPR: Three-Level Preconditioner}
+\label{sec:system_cpr}
+%=============================================================================
+
+The SYSTEM\_CPR preconditioner (activated with \texttt{--use-system-solver=true})
+solves the \emph{full} coupled system~\eqref{eq:coupled_system} without
+eliminating the well DOFs. It uses a three-stage algorithm.
+
+\subsection{System Matrix Structure}
+
+The full system matrix is:
+\begin{equation}
+  \mat{M} =
+  \begin{pmatrix}
+    \mat{A}_{3 \times 3} & \mat{C}_{3 \times 4}\trans \\[4pt]
+    \mat{B}_{4 \times 3} & \mat{D}_{4 \times 4}
+  \end{pmatrix},
+\end{equation}
+where subscripts denote block sizes. The reservoir part has $N$ DOFs with
+$3 \times 3$ blocks; the well part has $N_w^{\mathrm{dof}}$ DOFs with
+$4 \times 4$ blocks.
+
+\subsection{Three-Stage Algorithm}
+
+Given a system residual $(\vect{r}_r, \vect{r}_w)$, the SYSTEM\_CPR
+preconditioner computes $(\delta\vect{x}_r, \delta\vect{x}_w)$ as follows:
+
+\medskip\noindent\textbf{Algorithm: SYSTEM\_CPR Preconditioner Application}
+\begin{quote}
+\textbf{Stage 1: Reservoir CPR solve}\\
+\quad Apply standard CPR to the reservoir block:
+       $\delta\vect{x}_r^{(1)} = \mat{M}_{\mathrm{CPR}}\inv\,\vect{r}_r$\\
+\quad Update residuals:\\
+\quad\quad $\vect{r}_r \gets \vect{r}_r - \mat{A}\,\delta\vect{x}_r^{(1)}$\\
+\quad\quad $\vect{r}_w \gets \vect{r}_w
+             - \mat{B}\,\delta\vect{x}_r^{(1)}$\\[4pt]
+\textbf{Stage 2: Well solve + reservoir smoothing}\\
+\quad Solve well system:
+       $\delta\vect{x}_w^{(2)} = \mat{D}\inv\,\vect{r}_w$
+       \quad (using a flexible solver on $\mat{D}$)\\
+\quad $\vect{x}_w \gets \vect{x}_w + \delta\vect{x}_w^{(2)}$\\
+\quad Update reservoir residual:
+       $\vect{r}_r \gets \vect{r}_r
+       - \mat{C}\trans\,\delta\vect{x}_w^{(2)}$\\
+\quad Apply reservoir smoother (ILU0 or DILU):
+       $\delta\vect{x}_r^{(2)} = \mat{S}\inv\,\vect{r}_r$\\
+\quad $\vect{x}_r \gets \vect{x}_r + \delta\vect{x}_r^{(2)}$\\
+\quad Update well residual:
+       $\vect{r}_w \gets \vect{r}_w
+       - \mat{B}\,\delta\vect{x}_r^{(2)}$\\[4pt]
+\textbf{Stage 3: Final well solve}\\
+\quad $\delta\vect{x}_w^{(3)} = \mat{D}\inv\,\vect{r}_w$\\
+\quad $\vect{x}_w \gets \vect{x}_w + \delta\vect{x}_w^{(3)}$
+\end{quote}
+
+\subsection{Rationale}
+
+The three stages address different aspects of the coupled system:
+\begin{enumerate}[nosep]
+  \item \textbf{Stage 1} handles the dominant elliptic pressure component
+        and transport equations in the reservoir via CPR.
+  \item \textbf{Stage 2} resolves the well--reservoir coupling: the well
+        system $\mat{D}$ is solved, and the resulting reservoir residual
+        correction is smoothed.
+  \item \textbf{Stage 3} performs a final well solve to account for the
+        reservoir update from Stage~2.
+\end{enumerate}
+
+This structure is analogous to a block Gauss--Seidel iteration on the $2
+\times 2$ block system, with CPR replacing the direct reservoir solve.
+
+%=============================================================================
+\section{Complete Computational Pipeline}
+\label{sec:pipeline}
+%=============================================================================
+
+For completeness, we summarize the full computational pipeline from input deck
+to solution:
+
+\begin{enumerate}
+  \item \textbf{Read input deck}: parse the \texttt{.DATA} file for grid,
+        PVT tables, relative permeability, well specifications, schedule.
+
+  \item \textbf{Grid construction}: build the unstructured grid, compute
+        cell volumes, face areas, transmissibilities $T_{ij}$
+        via~\eqref{eq:trans_harmonic}.
+
+  \item \textbf{Time loop}: for each time step $[t^n, t^{n+1}]$:
+  \begin{enumerate}
+    \item \textbf{Newton iteration} (equation~\eqref{eq:newton}):
+    \begin{enumerate}
+      \item Evaluate all PVT properties ($B_\alpha$, $R_s$, $R_v$,
+            $\mu_\alpha$, $\rho_\alpha$, $k_{r\alpha}$) from current primary
+            variables using AD.
+      \item Compute accumulation terms~\eqref{eq:acc_water_std}--\eqref{eq:acc_gas_std}
+            and fluxes~\eqref{eq:tpfa_flux} for all cells/faces.
+      \item Assemble the global residual $\vect{R}$ and Jacobian $\mat{J}$
+            (via AD).
+      \item Compute well equations and coupling matrices $\mat{B}$,
+            $\mat{C}\trans$, $\mat{D}$.
+      \item Handle well contributions (Section~\ref{sec:well_contributions}):
+            either modify $\mat{J}$ or wrap in operator.
+      \item \textbf{Solve linear system} $\mat{J}\,\delta\vect{x} = -\vect{R}$
+            using preconditioned Krylov solver
+            (BiCGSTAB/GMRES/FGMRES + CPR/CPRW/SYSTEM\_CPR).
+      \item Apply Newton update with damping; check convergence.
+      \item If phase state changes, switch primary variables.
+    \end{enumerate}
+    \item Check time step convergence; adapt $\Delta t$ if needed.
+  \end{enumerate}
+
+  \item \textbf{Output}: write restart files and summary data.
+\end{enumerate}
+
+%=============================================================================
+\section{Convergence Criteria}
+\label{sec:convergence}
+%=============================================================================
+
+\subsection{Newton Convergence}
+
+The Newton iteration converges when:
+\begin{equation}
+  \max_i \frac{|R_{c,i}|}{V_{p,i} / \Delta t} < \varepsilon_{\mathrm{MB}},
+  \qquad
+  \max_i \frac{|R_{c,i}|}{B_c} < \varepsilon_{\mathrm{CNV}},
+\end{equation}
+where $\varepsilon_{\mathrm{MB}}$ (mass balance) and
+$\varepsilon_{\mathrm{CNV}}$ (convergence) are user-specified tolerances
+(typically $10^{-7}$ and $10^{-3}$ respectively).
+
+\subsection{Linear Solver Convergence}
+
+The Krylov solver terminates when:
+\begin{equation}
+  \frac{\norm{\vect{r}_m}_2}{\norm{\vect{r}_0}_2}
+  < \varepsilon_{\mathrm{lin}},
+\end{equation}
+where $\varepsilon_{\mathrm{lin}} = 10^{-2}$ by default, and the maximum
+number of iterations is 200.
+
+%=============================================================================
+\section{Relationship Between Newton and Linear Iteration Counts}
+\label{sec:newton_vs_linear}
+%=============================================================================
+
+\subsection{The Nested Iteration Structure}
+
+The fully implicit time-stepping scheme has a three-level nested loop:
+\begin{enumerate}[nosep]
+  \item \textbf{Time step}: advance from $t^n$ to $t^{n+1}$.
+  \item \textbf{Newton iteration}: linearize the nonlinear residual and solve
+        the resulting linear system.
+  \item \textbf{Linear (Krylov) iteration}: apply the Krylov solver
+        (BiCGSTAB, GMRES, etc.) to the Jacobian system
+        $\mat{J}^{(k)}\,\delta\vect{x}^{(k)} = -\vect{R}^{(k)}$.
+\end{enumerate}
+
+Each Newton iteration requires \emph{at least} one linear iteration (the
+initial matrix-vector product that evaluates the preconditioned residual), so
+one might expect the cumulative linear iteration count $N_{\mathrm{lin}}$ to
+always satisfy $N_{\mathrm{lin}} \geq N_{\mathrm{Newton}}$. In practice, the
+ratio $N_{\mathrm{lin}} / N_{\mathrm{Newton}}$ is typically 2--30, depending
+on the preconditioner quality and problem difficulty.
+
+However, simulation logs can show the \textbf{surprising case}
+$N_{\mathrm{lin}} < N_{\mathrm{Newton}}$.
+
+\subsection{How Newton Iterations Can Exceed Linear Iterations}
+
+The Krylov solver reports 0~linear iterations for a Newton step when the
+initial residual of the linear system already satisfies the convergence
+criterion before any Krylov update is performed. Concretely, if
+\begin{equation}
+  \frac{\norm{\vect{r}_0}_2}{\norm{\vect{b}}_2}
+  < \varepsilon_{\mathrm{lin}}
+  \quad\text{at the start of the Krylov solve,}
+\end{equation}
+the solver returns immediately with $\delta\vect{x} = \vect{0}$ and reports
+zero iterations.
+
+This situation arises when the nonlinear solver is struggling but the
+linearized systems are easy:
+
+\begin{itemize}[nosep]
+  \item \textbf{Oscillation damping}: OPM's Newton solver detects oscillating
+        nonlinear behavior and reduces the relaxation factor
+        $\omega$ (e.g., $0.9 \to 0.8 \to \ldots \to 0.5$). Each damped Newton
+        step produces a small update $\omega\,\delta\vect{x}$, which means the
+        next linearized system has a very small right-hand side relative to the
+        previous solution. The Krylov solver may converge in 0--1 iterations.
+  \item \textbf{Strong preconditioner}: when the preconditioner
+        $\mat{P} \approx \mat{J}$ is very accurate (e.g., a direct solver for
+        the well block, combined with a good CPR sweep), a single
+        preconditioner application can reduce the residual below tolerance
+        without any Krylov correction.
+  \item \textbf{Well-dominated steps}: for time steps where the nonlinear
+        difficulty is concentrated in the well equations (control switches,
+        crossflow), the reservoir linear system may be nearly trivial even
+        though the Newton loop requires many iterations to resolve the
+        nonlinear well behavior.
+\end{itemize}
+
+\subsection{Example: NORNE ATW2013 with BiCGSTAB + SYSTEM\_CPR (DILU)}
+
+Table~\ref{tab:newton_vs_linear_example} shows selected time steps from a
+simulation of the Norne field model using BiCGSTAB with the SYSTEM\_CPR
+preconditioner (DILU smoother, UMFPACK well solver). The end-of-simulation
+totals are:
+
+\begin{center}
+\begin{tabular}{lr}
+  \toprule
+  \textbf{Metric} & \textbf{Value} \\
+  \midrule
+  Overall Newton iterations    & 3549 \\
+  Overall linear iterations    & 2039 \\
+  Ratio $N_{\mathrm{lin}} / N_{\mathrm{Newton}}$ & 0.57 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\begin{table}[ht]
+\centering
+\caption{Selected time steps illustrating Newton iterations exceeding linear
+iterations. All steps exhibit oscillation damping (relaxation $\omega < 1$).}
+\label{tab:newton_vs_linear_example}
+\begin{tabular}{rccc}
+  \toprule
+  \textbf{Time step} & \textbf{Newton its} & \textbf{Linear its} &
+  \textbf{Relaxation} \\
+  \midrule
+  (late-time, oscillating)  & 16 &  1 & $0.5$ \\
+  (late-time, oscillating)  & 20 &  3 & $0.5$ \\
+  (late-time)               &  4 &  0 & --- \\
+  (typical, early)          &  3 &  8 & --- \\
+  (typical, mid)            &  5 & 13 & --- \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+The first two rows show time steps where the Newton solver detects oscillating
+behavior and progressively reduces the relaxation factor down to $\omega = 0.5$.
+Despite 16 and 20 Newton iterations, the Krylov solver performs only 1 and 3
+linear iterations respectively---the heavily damped Newton updates produce
+linearized systems that the SYSTEM\_CPR preconditioner resolves almost exactly.
+
+The third row shows 4~Newton iterations with \emph{zero} linear iterations: the
+initial linear residual was already below $\varepsilon_{\mathrm{lin}}$ at every
+Newton step, so the Krylov solver returned immediately each time.
+
+\subsection{Implications for Performance Analysis}
+
+The observation $N_{\mathrm{lin}} < N_{\mathrm{Newton}}$ does \textbf{not}
+indicate that the linear solver tolerance is too loose. Rather, it indicates
+that:
+
+\begin{enumerate}[nosep]
+  \item The \textbf{nonlinear convergence} is the bottleneck, not the linear
+        solve. The Newton solver is taking many small, damped steps to resolve
+        oscillatory or difficult nonlinear behavior.
+  \item The \textbf{preconditioner is effective}: the linearized systems are
+        well-conditioned relative to the solver tolerance, so few or zero Krylov
+        iterations suffice.
+  \item \textbf{Tightening the linear tolerance} would increase the linear
+        iteration count without reducing the Newton iteration count, since the
+        nonlinear difficulty is independent of the linear solve accuracy (beyond
+        a sufficient threshold).
+\end{enumerate}
+
+The appropriate diagnostic is to check whether reducing
+$\varepsilon_{\mathrm{lin}}$ decreases $N_{\mathrm{Newton}}$. If it does not,
+the current linear tolerance is adequate and the performance bottleneck lies in
+the nonlinear solver or time-step control.
+
+%=============================================================================
+\begin{thebibliography}{9}
+
+\bibitem{saad1986gmres}
+Y.~Saad and M.H.~Schultz,
+``GMRES: A generalized minimal residual algorithm for solving nonsymmetric
+linear systems,''
+\textit{SIAM J. Sci. Stat. Comput.}, vol.~7, no.~3, pp.~856--869, 1986.
+
+\bibitem{vandervorst1992bicgstab}
+H.A.~van~der~Vorst,
+``Bi-CGSTAB: A fast and smoothly converging variant of Bi-CG for the
+solution of nonsymmetric linear systems,''
+\textit{SIAM J. Sci. Stat. Comput.}, vol.~13, no.~2, pp.~631--644, 1992.
+
+\bibitem{saad1993fgmres}
+Y.~Saad,
+``A flexible inner-outer preconditioned GMRES algorithm,''
+\textit{SIAM J. Sci. Comput.}, vol.~14, no.~2, pp.~461--469, 1993.
+
+\bibitem{wallis1985}
+J.R.~Wallis, R.P.~Kendall, and T.E.~Little,
+``Constrained residual acceleration of conjugate residual methods,''
+\textit{SPE Reservoir Simulation Symposium}, SPE-13536, 1985.
+
+\bibitem{cao2005}
+H.~Cao, H.A.~Tchelepi, J.R.~Wallis, and H.E.~Yardumian,
+``Parallel scalable unstructured CPR-type linear solver for reservoir
+simulation,''
+\textit{SPE Annual Technical Conference and Exhibition}, SPE-96809, 2005.
+
+\end{thebibliography}
+
+\end{document}

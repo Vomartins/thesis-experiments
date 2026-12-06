@@ -1,0 +1,1187 @@
+% gpu_system_cpr_profiling.tex
+% Profiling and optimization plan for the GPU system_cpr preconditioner.
+% Companion to gpu_system_cpr_impl.tex (implementation record).
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tocloft}
+\usepackage{titlesec}
+
+% -------------------------------------------------------------------
+% Code listing styles
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+}
+
+\lstdefinestyle{bash}{
+  language=bash,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=none,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+}
+
+\lstset{style=cpp}
+
+% -------------------------------------------------------------------
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+  citecolor=green!50!black,
+}
+
+% -------------------------------------------------------------------
+\title{GPU \texttt{system\_cpr} Preconditioner:\\
+       Profiling \& Optimization Plan}
+\author{OPM System Solver --- \texttt{opm-syssolver}}
+\date{May 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Introduction}
+% ===================================================================
+
+The GPU variant of the \texttt{system\_cpr} preconditioner
+(\texttt{GpuSystemPreconditioner}) is functional but exhibits execution
+times significantly higher than expected compared to the CPU variant.
+This document describes:
+\begin{enumerate}[nosep]
+  \item A systematic profiling plan using AMD ROCm tools to identify
+        the root causes of the performance gap.
+  \item A catalogue of known performance concerns identified from
+        code review.
+  \item A prioritized optimization plan addressing each concern.
+\end{enumerate}
+
+\subsection{Current Architecture Recap}
+
+The GPU system solver (\texttt{ISTLSolverGPUSystem}) runs a 3-stage
+preconditioner inside an outer Krylov solver over the coupled
+reservoir+well GPU system $S = \begin{bmatrix} A & C \\ B & D \end{bmatrix}$:
+
+\begin{description}[nosep]
+  \item[Stage 1] Reservoir CPR solve (GPU \texttt{FlexibleSolverWrapper}
+    on $A$) --- updates both residuals.
+  \item[Stage 2a] Well solve (CPU round-trip via \texttt{applyWellSolverCpu})
+    --- updates residuals.
+  \item[Stage 2b] Reservoir smoother (GPU) --- updates well residual.
+  \item[Stage 3] Final well solve (CPU round-trip).
+\end{description}
+
+Key files:
+\begin{itemize}[nosep]
+  \item \texttt{opm/simulators/linalg/gpusystem/GpuSystemPreconditioner.hpp}
+  \item \texttt{opm/simulators/linalg/gpusystem/ISTLSolverGPUSystem.hpp}
+  \item \texttt{opm/simulators/linalg/gpusystem/GpuSystemTypes.hpp}
+\end{itemize}
+
+
+% ===================================================================
+\section{Profiling Plan}
+\label{sec:profiling}
+% ===================================================================
+
+The profiling workflow follows the AMD ROCm profiling guide methodology:
+establish a baseline, identify hotspots, analyze roofline position,
+examine hardware counters, optimize, and iterate.
+
+\subsection{Tools Overview}
+
+Four ROCm profiling tools are used in this plan:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lp{9cm}@{}}
+\toprule
+\textbf{Tool} & \textbf{Purpose} \\
+\midrule
+\texttt{rocprofv3}       & Command-line kernel tracing, HIP API tracing,
+                            hardware counter collection. Outputs Perfetto
+                            traces (\texttt{.pftrace}) and statistics CSVs. \\
+\texttt{rocprof-compute} & Kernel-level roofline analysis, speed-of-light
+                            metrics, automated hardware counter replay.
+                            Evolved from Omniperf. \\
+\texttt{rocprof-sys}     & System-wide host+device tracing, including CPU
+                            activity and MPI communication. Evolved from
+                            Omnitrace. \\
+\texttt{Perfetto UI}     & Web-based timeline visualization
+                            (\url{https://ui.perfetto.dev/}). \\
+\bottomrule
+\end{tabular}
+\caption{ROCm profiling tools used in this plan.}
+\end{table}
+
+\subsection{Prerequisites}
+
+\begin{enumerate}[nosep]
+  \item ROCm $\geq$ 6.3 with \texttt{rocprofv3} and
+        \texttt{rocprof-compute} installed.
+  \item Build \texttt{flow\_blackoil} with debug symbols but full
+        optimization:
+\begin{lstlisting}[style=bash]
+cd opm-simulators/build
+cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DUSE_OPENMP=ON ..
+make -j8 flow_blackoil
+\end{lstlisting}
+  \item Select a representative deck (e.g., \texttt{SECTOR01\_MSW1})
+        that exercises the GPU system solver for at least several
+        Newton iterations.
+\end{enumerate}
+
+\subsection{Step 1: Establish Baseline}
+
+Run without any profiler to get a clean reference time.
+
+\begin{lstlisting}[style=bash]
+./opm-simulators/build/bin/flow_blackoil DECK.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=<config.json> \
+    2>&1 | tee baseline.log
+\end{lstlisting}
+
+Record wall-clock time, Newton iterations, linear iterations, and
+the per-stage times reported by the simulator.
+
+\subsection{Step 2: Kernel Hotspot Identification}
+
+Use \texttt{rocprofv3} to collect kernel execution statistics.
+
+\begin{lstlisting}[style=bash]
+rocprofv3 --kernel-trace --stats -S -T \
+    -d profile_hotspots -o flow \
+    -- ./opm-simulators/build/bin/flow_blackoil DECK.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=<config.json>
+\end{lstlisting}
+
+This produces CSV files with per-kernel:
+\begin{itemize}[nosep]
+  \item Total and average execution time
+  \item Call count
+  \item Percentage of total GPU time
+\end{itemize}
+
+Identify the top 3--5 kernels by cumulative time.  Expected hotspots
+include SpMV kernels (cuSPARSE/hipSPARSE), DILU/ILU0 preconditioner
+sweeps, and AMG level kernels.
+
+\subsection{Step 3: Timeline Trace (Perfetto)}
+
+Collect a combined kernel + HIP API trace to visualize the execution
+timeline.
+
+\begin{lstlisting}[style=bash]
+rocprofv3 --kernel-trace --hip-trace \
+    --output-format pftrace \
+    -d profile_trace -o flow \
+    -- ./opm-simulators/build/bin/flow_blackoil DECK.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=<config.json>
+\end{lstlisting}
+
+Open the resulting \texttt{.pftrace} file at
+\url{https://ui.perfetto.dev/}.
+
+\textbf{What to look for:}
+\begin{itemize}[nosep]
+  \item \textbf{GPU idle gaps} between kernel launches --- indicates
+        CPU bottlenecks or synchronization stalls.
+  \item \textbf{HIP memcpy events} --- quantifies PCIe transfer
+        overhead from the CPU well-solver round-trips.
+  \item \textbf{Kernel launch overhead} --- many small kernels with
+        gaps suggest kernel fusion opportunities.
+  \item \textbf{Overlap (or lack thereof)} between data transfers
+        and computation.
+\end{itemize}
+
+\subsection{Step 4: System-Wide Trace (Optional)}
+\label{sec:rocprof-sys}
+
+If Step~3 reveals significant CPU-side time, use \texttt{rocprof-sys}
+for a combined host+device trace.
+
+\begin{lstlisting}[style=bash]
+# Generate default config (one-time)
+rocprof-sys-avail -G ~/.rocprofsys.cfg
+
+# Instrument the binary
+rocprof-sys-instrument \
+    --function-include 'apply' 'prepare' 'solve' \
+    -o ./flow_blackoil.inst \
+    -- ./opm-simulators/build/bin/flow_blackoil
+
+# Collect trace
+ROCPROFSYS_CONFIG_FILE=~/.rocprofsys.cfg \
+rocprof-sys-run -- ./flow_blackoil.inst DECK.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=<config.json>
+\end{lstlisting}
+
+This reveals CPU function time alongside GPU activity, making it
+possible to see where \texttt{applyWellSolverCpu},
+\texttt{makeNonSquareScalarGpuMatrix}, and \texttt{WellMatrixMerger}
+sit relative to GPU work.
+
+\subsection{Step 5: Roofline Analysis on Hot Kernels}
+
+For each hot kernel identified in Step~2, generate a roofline plot.
+
+\begin{lstlisting}[style=bash]
+rocprof-compute profile -n flow_roofline \
+    --roof-only --device 0 \
+    -k <HotKernelName> \
+    -- ./opm-simulators/build/bin/flow_blackoil DECK.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=<config.json>
+\end{lstlisting}
+
+Classify each kernel as:
+\begin{description}[nosep]
+  \item[Memory-bound] Below the HBM bandwidth ceiling, left of the
+    ridge point.  Optimization: improve data locality, reduce memory
+    traffic, increase occupancy.
+  \item[Compute-bound] Right of the ridge point.  Optimization:
+    reduce instruction count, use FMA, avoid transcendentals.
+  \item[Latency-bound] Far below both ceilings.  Optimization:
+    increase occupancy, reduce register pressure, increase block size.
+\end{description}
+
+\subsection{Step 6: Detailed Hardware Counters}
+
+Collect full metrics for the top dispatches.
+
+\begin{lstlisting}[style=bash]
+# Profile
+rocprof-compute profile -n flow_detailed \
+    --device 0 \
+    -- ./opm-simulators/build/bin/flow_blackoil DECK.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=<config.json>
+
+# List kernel dispatches
+rocprof-compute analyze \
+    -p workloads/flow_detailed/MI*/ \
+    --list-stats > kernel_list.log
+
+# Analyze a specific dispatch
+rocprof-compute analyze \
+    -p workloads/flow_detailed/MI*/ \
+    -d <dispatch_id> > dispatch_report.log
+\end{lstlisting}
+
+Key metrics to examine:
+\begin{itemize}[nosep]
+  \item \textbf{Section 2.1} --- Speed-of-Light: FLOP rate, wavefront
+        occupancy, L2 bandwidth utilization.
+  \item \textbf{Section 7.1} --- Wavefront Launch Stats: VGPR/SGPR
+        counts, LDS allocation, grid/workgroup size.
+  \item \textbf{Section 7.2} --- Wavefront Runtime Stats: kernel
+        duration, instructions per wavefront.
+  \item \textbf{Section 16.2} --- L1D Cache Stalls.
+\end{itemize}
+
+\subsection{Step 7: Compare Before/After Optimizations}
+
+After applying an optimization, re-profile and use
+\texttt{rocprof-compute}'s comparison mode.
+
+\begin{lstlisting}[style=bash]
+rocprof-compute analyze \
+    -p workloads/flow_baseline/MI*/ -d <id> \
+    -p workloads/flow_optimized/MI*/ -d <id> \
+    > comparison.log
+\end{lstlisting}
+
+
+% ===================================================================
+\section{Known Performance Concerns}
+\label{sec:concerns}
+% ===================================================================
+
+The following issues were identified from code review prior to
+profiling.  Each is a candidate root cause for the excessive GPU
+execution time.
+
+\subsection{Concern 1: B/C Matrix Rebuild Every Newton Step \textnormal{(\textit{Resolved})}}
+\label{sec:concern-bc}
+
+\textbf{Location:} \texttt{ISTLSolverGPUSystem.hpp}, lines 404--405.
+
+\textbf{Description:} The off-diagonal coupling matrices $B$ (well--reservoir,
+$4 \times 3$ blocks) and $C$ (reservoir--well, $3 \times 4$ blocks) are
+rebuilt from scratch on every Newton iteration.  The function
+\texttt{makeNonSquareScalarGpuMatrix()} performs:
+\begin{enumerate}[nosep]
+  \item CPU-side scalar expansion of block entries into CSR arrays.
+  \item Full GPU memory allocation via \texttt{GpuSparseMatrixGeneric}
+        constructor.
+  \item Host-to-device copy of the entire matrix.
+\end{enumerate}
+
+\textbf{Impact:} Even though well matrices are small ($n_w \ll n_r$),
+the repeated allocation and PCIe transfer add latency on the critical
+path of every Newton step.
+
+\subsubsection{Solution: Incremental Value Update for B/C}
+\label{sec:concern-bc-solution}
+
+The fix mirrors the incremental update path already used for the $D$
+matrix.  Two changes were required:
+
+\paragraph{1. New helper function
+\texttt{updateNonSquareScalarValues()}}
+(added in \texttt{GpuSystemTypes.hpp}).
+
+This function re-expands block entries from a DUNE
+\texttt{BCRSMatrix<FieldMatrix<S,R,C>{>}} into a flat scalar value
+array on CPU and uploads \emph{only the values} to an existing
+\texttt{GpuSparseMatrixGeneric}, reusing the row pointers and column
+indices already resident on GPU.  No GPU memory allocation or
+deallocation occurs.
+
+\begin{lstlisting}
+template<typename Scalar, int R, int C>
+void
+updateNonSquareScalarValues(
+    gpuistl::GpuSparseMatrixGeneric<Scalar>& gpuMat,
+    const Dune::BCRSMatrix<
+        Dune::FieldMatrix<Scalar, R, C>>& blockMat)
+{
+    const int nBlockRows = static_cast<int>(blockMat.N());
+    const int nnz = static_cast<int>(blockMat.nonzeroes()) * R * C;
+
+    assert(static_cast<std::size_t>(nnz) == gpuMat.nonzeroes()
+        && "Sparsity pattern changed");
+
+    std::vector<Scalar> values(nnz);
+
+    int idx = 0;
+    for (int bi = 0; bi < nBlockRows; ++bi) {
+        for (int r = 0; r < R; ++r) {
+            for (auto it = blockMat[bi].begin();
+                 it != blockMat[bi].end(); ++it) {
+                const auto& blk = *it;
+                for (int c = 0; c < C; ++c) {
+                    values[idx] = blk[r][c];
+                    ++idx;
+                }
+            }
+        }
+    }
+
+    gpuMat.getNonZeroValues().copyFromHost(
+        values.data(), static_cast<size_t>(nnz));
+}
+\end{lstlisting}
+
+The scalar expansion loop is identical to the one inside
+\texttt{makeNonSquareScalarGpuMatrix()}, but omits the row-pointer
+and column-index construction since the sparsity pattern is unchanged.
+An assertion guards against sparsity-pattern mismatches in debug
+builds.
+
+\paragraph{2. Conditional rebuild in
+\texttt{prepareGpuSystemSolver()}}
+(\texttt{ISTLSolverGPUSystem.hpp}).
+
+The existing \texttt{needRebuild} flag (true on the first Newton step
+or when the well DOF count changes) now guards B/C construction in
+the same way it already guards $D$:
+
+\begin{lstlisting}
+if (needRebuild || !gpuB_) {
+    gpuB_.emplace(makeNonSquareScalarGpuMatrix
+        <Scalar, numWellDofs, numResDofs>(mergedB_));
+    gpuC_.emplace(makeNonSquareScalarGpuMatrix
+        <Scalar, numResDofs, numWellDofs>(mergedC_));
+} else {
+    updateNonSquareScalarValues
+        <Scalar, numWellDofs, numResDofs>(*gpuB_, mergedB_);
+    updateNonSquareScalarValues
+        <Scalar, numResDofs, numWellDofs>(*gpuC_, mergedC_);
+}
+\end{lstlisting}
+
+\paragraph{When each path executes.}
+\begin{itemize}[nosep]
+  \item \textbf{Full rebuild} (allocate GPU memory, upload structure
+        + values): only on the first Newton iteration
+        (\texttt{!sysInitialized\_}), or when the well topology changes
+        between timesteps (wells open/close/change perforations), which
+        alters \texttt{newWellDofs != cachedWellDofs\_}.
+  \item \textbf{Values-only update} (reuse GPU row pointers and column
+        indices, upload only the scalar value array): on every
+        subsequent Newton iteration within the same timestep.  The
+        sparsity pattern of $B$ and $C$ is fixed --- only the numerical
+        entries change as Newton updates pressure, saturation, and
+        composition.
+\end{itemize}
+
+\paragraph{Expected savings.}
+\begin{itemize}[nosep]
+  \item Eliminates \texttt{hipMalloc}/\texttt{hipFree} overhead
+        ($\sim$50--200~$\mu$s per call) on every Newton step after the
+        first.
+  \item Reduces PCIe traffic by $\sim$60\% for B/C uploads: the row
+        pointer array (\texttt{int}, $n_\text{rows}+1$ entries) and
+        column index array (\texttt{int}, $\text{nnz}$ entries) are no
+        longer transferred --- only the value array (\texttt{Scalar},
+        $\text{nnz}$ entries) is uploaded.
+  \item The CPU-side scalar expansion cost (the nested loop over block
+        entries) is unchanged and remains the same in both paths.
+\end{itemize}
+
+\subsection{Concern 2: CPU Round-Trips in Every Krylov Iteration}
+\label{sec:concern-roundtrip}
+
+\textbf{Location:} \texttt{GpuSystemPreconditioner.hpp}, lines 256--267
+(\texttt{applyWellSolverCpu}).
+
+\textbf{Description:} The well solver executes on CPU.  Each call
+requires:
+\begin{enumerate}[nosep]
+  \item Device-to-host copy of the well residual vector.
+  \item CPU well solve (UMFPACK/DILU/ILU0).
+  \item Host-to-device copy of the well solution vector.
+\end{enumerate}
+
+This function is called \textbf{twice per preconditioner application}
+(stages 2a and 3), and the preconditioner is applied once per Krylov
+iteration.  For a typical solve with 10--30 Krylov iterations, this
+means 20--60 PCIe round-trips per linear solve.
+
+\textbf{Impact:} PCIe latency ($\sim$5--15~$\mu$s per transfer)
+dominates over the actual data transfer time for small well vectors.
+Each round-trip also forces a GPU pipeline flush
+(\texttt{hipDeviceSynchronize} implicit in \texttt{copyToHost}).
+
+\subsection{Concern 3: Unreliable Stage Timers}
+\label{sec:concern-timers}
+
+\textbf{Location:} \texttt{GpuSystemPreconditioner.hpp}, lines 152--214.
+
+\textbf{Description:} Stage timing uses \texttt{Dune::Timer} (CPU
+wall-clock) without \texttt{hipDeviceSynchronize()} between stages.
+Since GPU kernel launches are asynchronous, the timer measures kernel
+\emph{launch} overhead rather than actual GPU execution time.
+
+\textbf{Impact:} Reported stage times in \texttt{SimulatorReportSingle}
+are unreliable and cannot be used to identify which stage dominates.
+
+\subsubsection{Solution: HIP Event Timing with Dune::Timer}
+\label{sec:concern-timers-solution}
+
+The fix replaces the bare \texttt{Dune::Timer} approach with a dual
+timing strategy: \textbf{hipEvent pairs} measure GPU-side execution
+time, and \texttt{Dune::Timer} continues to measure CPU wall-clock
+time.  The two timers serve complementary purposes:
+
+\begin{itemize}[nosep]
+  \item \texttt{Dune::Timer} (CPU) --- measures wall-clock elapsed
+        time on the host, including kernel launch overhead, CPU-side
+        work (e.g.\ the well solver), and any synchronization waits.
+  \item \texttt{hipEvent} (GPU) --- measures the time between two
+        points on the GPU command stream via hardware timestamp
+        counters.  This reflects the actual device execution time of
+        all kernels and memory transfers between the two event records,
+        independent of CPU-side activity.
+\end{itemize}
+
+The GPU time (from \texttt{hipEventElapsedTime()}) is reported to
+\texttt{SimulatorReportSingle} because it is the authoritative
+measure of how long each preconditioner stage runs on the device.
+
+\paragraph{Implementation.}
+Two \texttt{hipEvent\_t} members (\texttt{evStart\_}, \texttt{evStop\_})
+are created in the constructor and destroyed in the destructor.
+Each stage is bracketed by \texttt{hipEventRecord()} calls.  After the
+stop event, \texttt{hipEventSynchronize(evStop\_)} blocks the CPU
+until the GPU has reached that point, and
+\texttt{hipEventElapsedTime()} returns the elapsed GPU time in
+milliseconds (converted to seconds for the report).
+
+\begin{lstlisting}
+// Class members:
+hipEvent_t evStart_;
+hipEvent_t evStop_;
+
+// Constructor:
+hipEventCreate(&evStart_);
+hipEventCreate(&evStop_);
+
+// Destructor:
+hipEventDestroy(evStart_);
+hipEventDestroy(evStop_);
+\end{lstlisting}
+
+Each stage follows this pattern:
+
+\begin{lstlisting}
+Dune::Timer stage_timer;
+float gpu_ms = 0.0f;
+
+// Stage 1: Reservoir CPR solve
+hipEventRecord(evStart_);
+stage_timer.start();
+{
+    // ... reservoir CPR solve + residual updates ...
+}
+hipEventRecord(evStop_);
+hipEventSynchronize(evStop_);   // wait for GPU
+stage_timer.stop();             // CPU wall-clock
+if (report_ptr_) {
+    hipEventElapsedTime(&gpu_ms, evStart_, evStop_);
+    report_ptr_->sys_stage1_time +=
+        static_cast<double>(gpu_ms) * 1e-3;  // ms -> s
+}
+
+// Stage 2a, 2b, 3 follow the same pattern.
+\end{lstlisting}
+
+\paragraph{Why both timers matter.}
+For GPU-heavy stages (Stage~1, Stage~2b), the hipEvent time is the
+true cost.  For mixed stages (Stage~2a, Stage~3) that include CPU
+round-trips, the \texttt{Dune::Timer} wall-clock captures the full
+latency including PCIe transfers and CPU solve time, while the
+hipEvent time captures only the GPU portions (the \texttt{usmv}
+SpMV updates after the CPU solve).  Comparing the two reveals how
+much of a stage is GPU work versus CPU/transfer overhead.
+
+\paragraph{Overhead considerations.}
+\texttt{hipEventRecord()} is a lightweight enqueue operation with
+near-zero overhead ($<1$~$\mu$s).
+\texttt{hipEventSynchronize(evStop\_)} is the only blocking call; it
+replaces the \texttt{hipDeviceSynchronize()} that would otherwise be
+needed for accurate timing.  Unlike
+\texttt{hipDeviceSynchronize()}, which drains the entire GPU pipeline,
+\texttt{hipEventSynchronize()} only waits for the specific event,
+making it slightly more efficient in principle.
+
+\paragraph{Additional changes.}
+\begin{itemize}[nosep]
+  \item \texttt{<hip/hip\_runtime.h>} is now included for access to
+        the HIP event API.
+  \item The class-level comment was updated to reflect the dual
+        timing approach.
+\end{itemize}
+
+\subsection{Concern 4: Synchronous Matrix Updates \textnormal{(\textit{Resolved})}}
+\label{sec:concern-sync}
+
+\textbf{Location:} \texttt{ISTLSolverGPUSystem.hpp}, lines 359, 410.
+
+\textbf{Description:} \texttt{gpuA\_->updateNonzeroValues(M, true)} and
+\texttt{gpuD\_->updateNonzeroValues(mergedD\_, true)} use synchronous
+transfers (the second argument is \texttt{synchronize=true}).  The CPU
+blocks until the GPU upload completes.
+
+\textbf{Impact:} The reservoir matrix upload ($A$) and well matrix
+upload ($D$) cannot overlap with CPU-side well matrix merging.
+
+\textbf{Resolution (2026-05-30):} Changed both calls to
+\texttt{synchronize=false} in \texttt{ISTLSolverGPUSystem.hpp}.
+No significant simulation time difference was observed in isolation,
+which is expected: the benefit requires concurrent CPU/GPU work
+(Optimization~5, stream overlap) to materialize.  The change removes
+an unnecessary synchronization barrier and is a prerequisite for
+future overlap optimizations.
+
+\subsection{Concern 5: No HIP Stream Overlap}
+\label{sec:concern-streams}
+
+\textbf{Location:} All GPU operations in
+\texttt{GpuSystemPreconditioner} and \texttt{ISTLSolverGPUSystem}.
+
+\textbf{Description:} All GPU operations run on the default HIP stream.
+There is no overlap between:
+\begin{itemize}[nosep]
+  \item Data transfers and kernel execution.
+  \item Independent sub-block SpMV operations (e.g., $A \cdot x_r$ and
+        $D \cdot x_w$ in the system matrix-vector product).
+  \item Reservoir solver setup and well matrix upload.
+\end{itemize}
+
+\textbf{Impact:} GPU utilization is lower than it could be.  The
+Perfetto timeline trace (Step~3) will quantify the idle time.
+
+
+% ===================================================================
+\section{Optimization Plan}
+\label{sec:optplan}
+% ===================================================================
+
+Optimizations are ordered by expected impact and implementation
+complexity.  Each optimization should be profiled independently
+(Section~\ref{sec:profiling}, Step~7) to measure its actual effect.
+
+% -------------------------------------------------------------------
+\subsection{Optimization 1: Fix Stage Timers}
+\label{sec:opt-timers}
+
+\textbf{Priority:} Immediate (prerequisite for all other analysis).
+
+\textbf{Rationale:} Without accurate timing, optimization decisions
+are guesswork.
+
+\textbf{Implementation:} Add \texttt{hipDeviceSynchronize()} calls
+before each \texttt{stage\_timer.start()} and after the GPU work
+completes (before \texttt{stage\_timer.stop()}).
+
+\begin{lstlisting}
+// Before Stage 1
+hipDeviceSynchronize();
+stage_timer.start();
+{
+    // ... reservoir CPR solve ...
+}
+hipDeviceSynchronize();
+stage_timer.stop();
+\end{lstlisting}
+
+\textbf{Note:} These synchronization barriers add overhead and should
+be compiled conditionally (e.g., behind a \texttt{DETAILED\_TIMING}
+flag) or removed after profiling is complete.
+
+% -------------------------------------------------------------------
+\subsection{Optimization 2: Eliminate B/C Matrix Reallocation
+  \textnormal{(\textit{Done})}}
+\label{sec:opt-bc}
+
+\textbf{Priority:} High.
+
+\textbf{Status: Implemented.}  The \texttt{needRebuild} flag now guards
+B/C construction identically to $D$.  On subsequent Newton steps,
+\texttt{updateNonSquareScalarValues()} uploads only the value array,
+reusing the GPU sparsity structure.  See Section~\ref{sec:concern-bc-solution}
+for implementation details.
+
+\textbf{Rationale:} GPU memory allocation
+(\texttt{hipMalloc}/\texttt{hipFree}) is expensive.  The sparsity
+pattern of $B$ and $C$ does not change between Newton steps (only
+the non-zero values change), so the GPU matrix structure can be
+reused.
+
+\textbf{Implementation:}
+\begin{enumerate}[nosep]
+  \item On the first Newton step, allocate \texttt{gpuB\_} and
+        \texttt{gpuC\_} via \texttt{makeNonSquareScalarGpuMatrix()}.
+  \item On subsequent steps (when well count has not changed),
+        update only the non-zero values:
+\begin{lstlisting}
+if (needRebuild || !gpuB_) {
+    gpuB_.emplace(makeNonSquareScalarGpuMatrix<...>(mergedB_));
+    gpuC_.emplace(makeNonSquareScalarGpuMatrix<...>(mergedC_));
+} else {
+    // Expand block values to scalar array on CPU,
+    // then upload only values (reuse row_ptr and col_idx).
+    updateNonSquareScalarValues<Scalar, numWellDofs, numResDofs>(
+        *gpuB_, mergedB_);
+    updateNonSquareScalarValues<Scalar, numResDofs, numWellDofs>(
+        *gpuC_, mergedC_);
+}
+\end{lstlisting}
+  \item Add an \texttt{updateValues()} method to
+        \texttt{GpuSparseMatrixGeneric} that uploads only the value
+        array (reusing existing row pointers and column indices on GPU).
+\end{enumerate}
+
+\textbf{Expected improvement:} Eliminates GPU allocation/deallocation
+overhead and reduces PCIe traffic by $\sim$60\% for B/C uploads
+(structure arrays no longer transferred).
+
+% -------------------------------------------------------------------
+\subsection{Optimization 3: Reduce CPU Round-Trip Overhead
+  \textnormal{(\textit{Option~a Done})}}
+\label{sec:opt-roundtrip}
+
+\textbf{Priority:} High (Option~a implemented; Options~b--d remain).
+
+\textbf{Rationale:} The \texttt{applyWellSolverCpu()} round-trip
+(device$\to$host copy, CPU solve, host$\to$device copy) is the
+only serialization point between GPU and CPU in the inner Krylov loop.
+
+\textbf{Implementation options (in order of complexity):}
+
+\begin{enumerate}[label=\textbf{\alph*)}]
+  \item \textbf{Use pinned (page-locked) host memory} for
+        \texttt{cpuWRes\_} and \texttt{cpuDwSol\_}.  Pinned memory
+        enables faster PCIe DMA transfers and is required for
+        asynchronous copies.  \textbf{Status: Implemented (2026-06-11).}
+        See Section~\ref{sec:opt-pinned-solution} for details.
+
+  \item \textbf{Use asynchronous copies on a dedicated stream} so
+        that the device$\to$host transfer of the well residual can
+        overlap with finalization of the preceding GPU stage.
+
+  \item \textbf{Batch the two well solves:} Restructure the 3-stage
+        algorithm to reduce from 2 round-trips to 1 by combining
+        stages 2a and 3 into a single CPU call (if mathematically
+        acceptable for the specific well solver configuration).
+
+  \item \textbf{Port the well solver to GPU:} Implement a GPU-native
+        DILU/ILU0 well solver.  Since $D$ is small
+        ($n_w \times n_w$ with $4 \times 4$ blocks), this would
+        eliminate PCIe transfers entirely.  UMFPACK cannot be ported
+        (it is a CPU-only direct solver), but DILU and ILU0 are
+        parallelizable.
+\end{enumerate}
+
+\textbf{Expected improvement:} Option (a) alone can reduce transfer
+time by 2--3$\times$.  Option (d) eliminates the bottleneck entirely.
+
+\subsubsection{Solution: Pinned Host Memory via \texttt{PinnedMemoryHolder}
+  (Option~a)}
+\label{sec:opt-pinned-solution}
+
+\textbf{Status: Implemented (2026-06-11).}
+
+The fix uses the existing \texttt{gpuistl::PinnedMemoryHolder<T>} RAII
+class (already present in OPM for both CUDA and HIP backends) to
+register the two CPU-side well buffers as page-locked memory.  This is
+a non-intrusive change: only \texttt{GpuSystemPreconditioner.hpp} is
+modified; no changes are needed to \texttt{GpuVector},
+\texttt{PinnedMemoryHolder}, or any other file.
+
+\paragraph{Background: why pinning helps.}
+Without pinning, every \texttt{hipMemcpy} (or \texttt{cudaMemcpy})
+between host and device must first copy the data into an internal
+page-locked staging buffer before initiating the DMA transfer over
+PCIe.  When the host memory is already page-locked (pinned), the
+runtime can DMA directly from/to the user buffer, eliminating the extra
+copy and the associated CPU cache pollution.  This typically reduces
+transfer latency by 2--3$\times$ for small buffers where the staging
+overhead dominates.
+
+Pinning is also a prerequisite for asynchronous copies
+(\texttt{hipMemcpyAsync}): only pinned host memory guarantees that the
+source/destination remains resident in physical RAM while the DMA
+engine operates independently of the CPU.
+
+\paragraph{Implementation approach: register, don't allocate.}
+Rather than replacing the \texttt{Dune::BlockVector} buffers with raw
+\texttt{hipHostMalloc} allocations (which would require reimplementing
+the Dune vector interface or introducing a custom allocator), the fix
+uses \texttt{hipHostRegister} to pin the \emph{existing}
+\texttt{Dune::BlockVector} storage in place.  This approach:
+\begin{itemize}[nosep]
+  \item Preserves the existing \texttt{WellVectorT<Scalar>} type for
+        \texttt{cpuWRes\_} and \texttt{cpuDwSol\_}, so the CPU well
+        solver (\texttt{Dune::FlexibleSolver}) continues to operate on
+        standard Dune vectors with no interface changes.
+  \item Avoids manual memory management --- the
+        \texttt{PinnedMemoryHolder} destructor calls
+        \texttt{hipHostUnregister} automatically.
+  \item Works with both CUDA and HIP backends: OPM's build system
+        generates a HIP variant of \texttt{PinnedMemoryHolder.hpp}
+        (under \texttt{gpuistl\_hip/}) that uses
+        \texttt{hipHostRegister}/\texttt{hipHostUnregister} in place of
+        the CUDA equivalents.
+\end{itemize}
+
+\paragraph{Code changes.}
+
+Two \texttt{std::optional<gpuistl::PinnedMemoryHolder<Scalar>{>}}
+members are added to the class:
+
+\begin{lstlisting}
+// CPU-side buffers for the well solver round-trip.
+// Declared before pinned holders so that unpin (holder destruction)
+// happens before the underlying Dune vectors are freed.
+WellVectorT<Scalar> cpuWRes_;
+WellVectorT<Scalar> cpuDwSol_;
+
+// Pinned (page-locked) registration for the CPU well buffers.
+std::optional<gpuistl::PinnedMemoryHolder<Scalar>> pinnedWRes_;
+std::optional<gpuistl::PinnedMemoryHolder<Scalar>> pinnedDwSol_;
+\end{lstlisting}
+
+The pinned holders are declared \emph{after} the Dune vectors they
+pin.  C++ destroys members in reverse declaration order, so the holders
+are destroyed (calling \texttt{hipHostUnregister}) \emph{before} the
+underlying Dune vectors free their memory --- ensuring the runtime never
+sees a registered region that has already been deallocated.
+
+In \texttt{initWorkVectors()}, after the existing \texttt{.resize()}
+calls, the buffers are pinned:
+
+\begin{lstlisting}
+cpuWRes_ .resize(S_.getWW().N());
+cpuDwSol_.resize(S_.getWW().N());
+
+// Pin the CPU well buffers so HIP can use DMA
+// for host<->device copies.
+if (nWell > 0) {
+    pinnedWRes_ .emplace(&cpuWRes_ [0][0], nWell);
+    pinnedDwSol_.emplace(&cpuDwSol_[0][0], nWell);
+}
+\end{lstlisting}
+
+The \texttt{nWell > 0} guard handles the degenerate case of a model
+with no wells (zero-length registration is invalid).
+
+\paragraph{Why \texttt{applyWellSolverCpu()} is unchanged.}
+The existing \texttt{copyToHost(cpuWRes\_)} and
+\texttt{copyFromHost(cpuDwSol\_)} calls in \texttt{applyWellSolverCpu()}
+require no modification.  Internally, \texttt{GpuVector::copyToHost()}
+calls \texttt{hipMemcpyAsync} + \texttt{hipStreamSynchronize}, and
+\texttt{GpuVector::copyFromHost()} calls \texttt{hipMemcpy}.  In both
+cases the HIP runtime automatically detects that the host pointer falls
+within a registered (pinned) region and uses the fast DMA path instead
+of staging through an internal buffer.  The source code comments in
+\texttt{GpuVector.cpp} confirm this:
+
+\begin{quote}
+\textit{``Asynchronous copy. CUDA runtime will use pinned memory if
+dataPointer is in a registered region.''}
+\end{quote}
+
+\paragraph{Expected savings.}
+\begin{itemize}[nosep]
+  \item Eliminates the internal staging-buffer copy for every
+        \texttt{copyToHost}/\texttt{copyFromHost} call on the well
+        buffers.  For small transfers (typical well vectors are
+        $\sim$10--100 blocks $\times$ 4 scalars), the staging overhead
+        can dominate the total transfer time.
+  \item Reduces per-transfer latency from $\sim$10--15~$\mu$s to
+        $\sim$3--5~$\mu$s (typical for small pinned DMA on PCIe~4.0).
+  \item With 4 transfers per Krylov iteration (2 round-trips) $\times$
+        10--30 iterations, the cumulative saving is
+        $\sim$0.3--1.5~ms per linear solve.
+  \item Enables future Option~(b) (asynchronous copies on a dedicated
+        stream) without further memory changes, since pinned memory is
+        a prerequisite for \texttt{hipMemcpyAsync} correctness.
+\end{itemize}
+
+% -------------------------------------------------------------------
+\subsection{Optimization 4: Asynchronous Matrix Updates in prepare()
+  \textnormal{(\textit{Done})}}
+\label{sec:opt-async-prepare}
+
+\textbf{Priority:} Medium.
+
+\textbf{Status: Implemented (2026-05-30).}  Both
+\texttt{gpuA\_->updateNonzeroValues(M, false)} and
+\texttt{gpuD\_->updateNonzeroValues(mergedD\_, false)} now use
+asynchronous uploads.  No significant wall-clock improvement was
+measured in isolation; the benefit is expected to appear when combined
+with stream overlap (Optimization~5) or other concurrent CPU/GPU work.
+
+\textbf{Original rationale:} \texttt{prepareGpuSystemSolver()} previously
+serialized: upload $A$ (sync) $\to$ upload RHS (async) $\to$ merge
+wells on CPU $\to$ upload B/C/D (sync).  The $A$ upload and well
+merging are independent, so the synchronous barrier was unnecessary.
+
+% -------------------------------------------------------------------
+\subsection{Optimization 5: HIP Stream Overlap for SpMV}
+\label{sec:opt-streams}
+
+\textbf{Priority:} Medium (depends on profiling results).
+
+\textbf{Rationale:} The system matrix-vector product
+$y = S \cdot x$ performs four independent SpMV operations:
+\[
+y_r = A \cdot x_r + C \cdot x_w, \quad
+y_w = B \cdot x_r + D \cdot x_w
+\]
+The pairs $(A \cdot x_r, B \cdot x_r)$ and
+$(C \cdot x_w, D \cdot x_w)$ read the same input vectors and can
+execute concurrently on separate streams.
+
+\textbf{Implementation:}
+\begin{enumerate}[nosep]
+  \item Create two HIP streams: \texttt{streamRes} and
+        \texttt{streamWell}.
+  \item Launch $A \cdot x_r$ on \texttt{streamRes} and
+        $B \cdot x_r$ on \texttt{streamWell} concurrently.
+  \item Synchronize both streams before the accumulation
+        ($y_r\mathrel{+}= C \cdot x_w$, etc.).
+\end{enumerate}
+
+\textbf{Expected improvement:} Depends on GPU occupancy.  If kernels
+are small (low occupancy), concurrent execution on multiple streams
+can significantly improve utilization.  If kernels already saturate
+the GPU, the benefit is minimal.
+
+% -------------------------------------------------------------------
+\subsection{Optimization 6: Fuse Small Kernels}
+\label{sec:opt-fusion}
+
+\textbf{Priority:} Low (only if profiling reveals many small kernels).
+
+\textbf{Rationale:} Each kernel launch has $\sim$5--10~$\mu$s overhead
+on AMD GPUs.  If the Perfetto trace shows many small kernels with
+idle gaps, fusing them reduces launch overhead.
+
+\textbf{Candidates:}
+\begin{itemize}[nosep]
+  \item Vector operations in \texttt{GpuSystemVectorT}:
+        \texttt{operator=}, \texttt{operator+=}, \texttt{axpy} each
+        launch separate kernels for \texttt{res} and \texttt{well}.
+        A fused kernel operating on the concatenated vector would
+        halve the launch count.
+  \item The SpMV + vector update pattern
+        (\texttt{A.usmv(-1, dresSol\_, resRes\_)}) could be fused
+        with the preceding SpMV if a custom kernel is written.
+\end{itemize}
+
+\textbf{Expected improvement:} Reduces per-iteration overhead by
+eliminating launch gaps.  Most impactful when the well vector is
+very small (few wells).
+
+
+% ===================================================================
+\section{Optimization Priority Summary}
+\label{sec:summary}
+% ===================================================================
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}clccc@{}}
+\toprule
+\textbf{\#} & \textbf{Optimization} & \textbf{Priority} &
+  \textbf{Complexity} & \textbf{Expected Impact} \\
+\midrule
+1 & Fix stage timers           & Immediate & Low    & Enables analysis \\
+2 & Eliminate B/C reallocation & \textit{Done}  & Low    & Moderate \\
+3a & Pinned host memory        & \textit{Done}  & Low    & Moderate \\
+3d & GPU well solver           & High      & High   & High \\
+4 & Async matrix updates       & \textit{Done}  & Low    & None in isolation \\
+5 & Stream overlap for SpMV    & Medium    & Medium & Depends on occupancy \\
+6 & Fuse small kernels         & Low       & Medium & Low \\
+\bottomrule
+\end{tabular}
+\caption{Optimization priority matrix.}
+\end{table}
+
+\subsection{Recommended Execution Order}
+
+\begin{enumerate}
+  \item \textbf{Fix timers} (Optimization~1) --- immediate, enables
+        meaningful measurement.
+  \item \textbf{Profile} (Section~\ref{sec:profiling}) --- collect
+        baseline data with accurate timers.
+  \item \textbf{Eliminate B/C reallocation} (Optimization~2) --- \textit{done.}
+  \item \textbf{Pinned host memory} (Optimization~3a) --- \textit{done;
+        CPU well buffers pinned via \texttt{PinnedMemoryHolder}.}
+  \item \textbf{Async prepare} (Optimization~4) --- \textit{done;
+        no measurable impact in isolation.}
+  \item \textbf{Re-profile} --- measure cumulative effect of quick wins.
+  \item \textbf{Stream overlap} (Optimization~5) --- if profiling shows
+        low GPU utilization.
+  \item \textbf{GPU well solver} (Optimization~3d) --- larger effort,
+        eliminates the fundamental CPU round-trip bottleneck.
+  \item \textbf{Kernel fusion} (Optimization~6) --- only if Perfetto
+        trace shows excessive launch overhead.
+\end{enumerate}
+
+
+% ===================================================================
+\section{Cumulative Transfer/Solve Report Variables}
+\label{sec:xfer-report}
+% ===================================================================
+
+To quantify the cost of CPU well-solver round-trips across an entire
+simulation, three new cumulative timing fields were added to
+\texttt{SimulatorReportSingle} and instrumented in
+\texttt{GpuSystemPreconditioner::applyWellSolverCpu()}.
+
+\subsection{New Report Fields}
+
+Three \texttt{double} fields (initialised to zero) were added to
+\texttt{SimulatorReportSingle} in \texttt{SimulatorReport.hpp}, after
+the existing \texttt{sys\_stage*\_time} fields:
+
+\begin{lstlisting}
+double sys_d2h_time       = 0.0;  // cumulative device-to-host
+double sys_cpu_solve_time = 0.0;  // cumulative CPU well solve
+double sys_h2d_time       = 0.0;  // cumulative host-to-device
+\end{lstlisting}
+
+Each field accumulates time (in seconds) across all preconditioner
+applications over the lifetime of the simulation.
+
+\subsection{Files Modified}
+
+\begin{description}[nosep]
+  \item[\texttt{SimulatorReport.hpp}] ---
+    Added the three fields to the struct, and added corresponding
+    \texttt{serializer()} calls in \texttt{serializeOp()}.
+
+  \item[\texttt{SimulatorReport.cpp}] ---
+    Updated four locations:
+    \begin{itemize}[nosep]
+      \item \texttt{serializationTestObject()} --- extended the
+            brace-initialiser list with three additional values.
+      \item \texttt{operator==} --- added three equality comparisons.
+      \item \texttt{operator+=} --- added three accumulation statements.
+      \item \texttt{reportFullyImplicit()} --- added a
+            ``Well xfer/solve'' sub-section that prints D2H, CPU solve,
+            and H2D cumulative times (with wasted-time percentages),
+            using the same formatting pattern as the existing stage
+            time reports.
+    \end{itemize}
+
+  \item[\texttt{GpuSystemPreconditioner.hpp}] ---
+    Added a dedicated HIP event pair (\texttt{evXferStart\_},
+    \texttt{evXferStop\_}) for transfer/solve timing.  The
+    \texttt{applyWellSolverCpu()} method now instruments each of its
+    three phases:
+    \begin{enumerate}[nosep]
+      \item \textbf{D2H}: \texttt{hipEventRecord} around
+            \texttt{copyToHost(cpuWRes\_)}.
+      \item \textbf{CPU solve}: \texttt{hipEventRecord} around
+            \texttt{wellSolver\_->apply(...)}.
+      \item \textbf{H2D}: \texttt{hipEventRecord} around
+            \texttt{copyFromHost(cpuDwSol\_)}.
+    \end{enumerate}
+    After each phase, \texttt{hipEventElapsedTime()} converts the GPU
+    timestamp delta to seconds.  Each call also:
+    \begin{itemize}[nosep]
+      \item Prints a per-linear-iteration line:
+            \texttt{[SysCPR xfer] D2H=...ms  CPU\_solve=...ms  H2D=...ms}
+      \item Accumulates the time into the corresponding
+            \texttt{report\_ptr\_->sys\_*} field.
+    \end{itemize}
+\end{description}
+
+\subsection{Instrumentation Pattern}
+
+Each phase inside \texttt{applyWellSolverCpu()} follows this pattern:
+
+\begin{lstlisting}
+float ms = 0.0f;
+
+// D2H
+hipEventRecord(evXferStart_);
+gpuRhs.copyToHost(cpuWRes_);
+hipEventRecord(evXferStop_);
+hipEventSynchronize(evXferStop_);
+hipEventElapsedTime(&ms, evXferStart_, evXferStop_);
+double d2h_s = static_cast<double>(ms) * 1e-3;
+
+// CPU well solve
+hipEventRecord(evXferStart_);
+cpuDwSol_ = Scalar(0);
+wellSolver_->apply(cpuDwSol_, cpuWRes_, well_result);
+hipEventRecord(evXferStop_);
+hipEventSynchronize(evXferStop_);
+hipEventElapsedTime(&ms, evXferStart_, evXferStop_);
+double cpu_s = static_cast<double>(ms) * 1e-3;
+
+// H2D
+hipEventRecord(evXferStart_);
+gpuSol.copyFromHost(cpuDwSol_);
+hipEventRecord(evXferStop_);
+hipEventSynchronize(evXferStop_);
+hipEventElapsedTime(&ms, evXferStart_, evXferStop_);
+double h2d_s = static_cast<double>(ms) * 1e-3;
+
+// Per-iteration print
+std::cout << "[SysCPR xfer] D2H=" << d2h_s*1e3
+          << "ms  CPU_solve=" << cpu_s*1e3
+          << "ms  H2D=" << h2d_s*1e3 << "ms\n";
+
+// Accumulate into report
+if (report_ptr_) {
+    report_ptr_->sys_d2h_time       += d2h_s;
+    report_ptr_->sys_cpu_solve_time += cpu_s;
+    report_ptr_->sys_h2d_time       += h2d_s;
+}
+\end{lstlisting}
+
+Since \texttt{applyWellSolverCpu()} is called twice per preconditioner
+application (stages~2a and~3), the cumulative fields capture the total
+transfer and solve cost across both stages and all Krylov iterations.
+
+\subsection{Report Output}
+
+When the simulation finishes, \texttt{reportFullyImplicit()} prints
+the cumulative transfer/solve times as a sub-section of the linear
+solve breakdown:
+
+\begin{lstlisting}[style=bash]
+    Well xfer/solve:
+        D2H time:            0.42 s
+        CPU solve time:      1.87 s
+        H2D time:            0.38 s
+\end{lstlisting}
+
+This section only appears when at least one of the three fields is
+non-zero (i.e., the GPU system solver was used).
+
+
+% ===================================================================
+\section{Profiling Checklist}
+\label{sec:checklist}
+% ===================================================================
+
+Use this checklist to track profiling progress:
+
+\begin{enumerate}[label=$\square$]
+  \item Build with \texttt{RelWithDebInfo}.
+  \item Collect baseline run (no profiler).
+  \item Collect \texttt{rocprofv3} kernel statistics.
+  \item Collect Perfetto timeline trace.
+  \item Identify top 5 hot kernels.
+  \item Classify each hot kernel (memory-bound / compute-bound /
+        latency-bound) via roofline.
+  \item Collect detailed hardware counters for top 3 kernels.
+  \item Measure PCIe transfer time for well solver round-trips.
+  \item Quantify GPU idle time between kernel launches.
+  \item Document findings and update optimization priorities.
+\end{enumerate}
+
+\end{document}

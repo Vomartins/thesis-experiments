@@ -1,0 +1,882 @@
+% gpu_system_cpr_plan.tex
+% Implementation plan for the GPU variant of the system_cpr preconditioner.
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tocloft}
+\usepackage{titlesec}
+
+% -------------------------------------------------------------------
+% Code listing style
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+}
+\lstset{style=cpp}
+
+% -------------------------------------------------------------------
+% Hyperlink setup
+% -------------------------------------------------------------------
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+  citecolor=green!50!black,
+}
+
+% -------------------------------------------------------------------
+\title{GPU \texttt{system\_cpr} Preconditioner:\\
+       Implementation Plan}
+\author{OPM System Solver --- \texttt{opm-syssolver}}
+\date{April 2026}
+% -------------------------------------------------------------------
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document is the implementation plan for the GPU variant of the
+\texttt{system\_cpr} preconditioner, which operates on the fully coupled
+$2\times 2$ reservoir--well block system described in the companion document
+\emph{The \texttt{system\_cpr} Preconditioner: Description, Implementation,
+and Integration Guide}.  Two files have already been written
+(\texttt{GpuSystemTypes.hpp} and \texttt{GpuSystemPreconditioner.hpp}); this
+plan covers the remaining files required to compile and invoke the GPU path via
+\texttt{--use-system-solver=true --linear-solver-accelerator=gpu}.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Status and Starting Point}
+% ===================================================================
+
+\subsection{Already implemented}
+
+\begin{description}[leftmargin=4cm,labelwidth=3.8cm]
+  \item[\texttt{gpusystem/GpuSystemTypes.hpp}]
+    GPU counterparts of every type in \texttt{system/SystemTypes.hpp}:
+    \texttt{GpuRRMatrixT}, \texttt{GpuRWMatrixT}, \texttt{GpuWRMatrixT},
+    \texttt{GpuWWMatrixT} (all \texttt{GpuSparseMatrixWrapper<Scalar>});
+    \texttt{GpuResVectorT}, \texttt{GpuWellVectorT}
+    (\texttt{GpuVector<Scalar>}); \texttt{GpuSystemVectorT} (aggregate of two
+    flat \texttt{GpuVector}s with \texttt{fromCpu}/\texttt{toCpu} helpers);
+    \texttt{GpuSystemMatrixT} (non-owning view with named getters and cuSPARSE
+    SpMV).
+
+  \item[\texttt{gpusystem/GpuSystemPreconditioner.hpp}]
+    Class template \texttt{GpuSystemPreconditioner<Scalar>} implementing the
+    3-stage reservoir--well algorithm entirely in the header.  Reservoir
+    sub-solvers (\texttt{resSolver\_}, \texttt{resSmoother\_}) are GPU
+    \texttt{FlexibleSolverWrapper} instances; the well sub-solver
+    (\texttt{wellSolver\_}) is a CPU \texttt{Dune::FlexibleSolver} with
+    explicit PCIe round-trips encapsulated in \texttt{applyWellSolverCpu()}.
+\end{description}
+
+\subsection{Remaining work --- overview}
+
+Seven items remain, listed in dependency order:
+
+\begin{enumerate}
+  \item \texttt{gpusystem/GpuSystemPreconditioner.cpp} --- explicit template
+        instantiations.
+  \item \texttt{gpusystem/GpuSystemPreconditionerFactory.hpp} --- factory
+        registration for \texttt{"gpu\_system\_cpr"}.
+  \item \texttt{gpusystem/ISTLSolverGPUSystem.hpp} --- GPU solver class
+        (derives from \texttt{AbstractISTLSolver}).
+  \item Modify \texttt{linalg/ISTLSolverRuntimeOptionProxy.hpp} --- dispatch
+        GPU + \texttt{UseSystemSolver} to \texttt{ISTLSolverGPUSystem}.
+  \item Modify \texttt{linalg/gpuistl/ISTLSolverGPUISTL.hpp} --- relax
+        well-contributions guard.
+  \item Modify \texttt{linalg/setupPropertyTree.hpp/.cpp} --- add
+        \texttt{setupGpuSystemCPR()}.
+  \item Modify \texttt{linalg/StandardPreconditioners\_gpu\_serial.hpp} ---
+        register \texttt{gpu\_system\_cpr} creator.
+\end{enumerate}
+
+% ===================================================================
+\section{File 1: \texttt{GpuSystemPreconditioner.cpp} (new)}
+\label{sec:precond-cpp}
+% ===================================================================
+
+\subsection{Purpose}
+
+Explicit template instantiation file.  Keeps CUDA translation units (which
+require the NVCC toolchain) isolated from the CPU-only build.  Mirrors the
+role of \texttt{system/SystemPreconditioner.cpp} (38 lines).
+
+\subsection{Location}
+
+\begin{center}
+\texttt{opm-simulators/opm/simulators/linalg/gpusystem/GpuSystemPreconditioner.cpp}
+\end{center}
+
+\subsection{Contents}
+
+\begin{lstlisting}[caption={GpuSystemPreconditioner.cpp}]
+#include <config.h>
+
+// FlexibleSolverWrapper instantiation (GPU reservoir sub-solvers).
+// Check whether a separate instantiation is required here or whether
+// the header-only inclusion via GpuSystemPreconditioner.hpp suffices.
+#include <opm/simulators/linalg/FlexibleSolver_impl.hpp>
+#include <opm/simulators/linalg/PreconditionerFactory_impl.hpp>
+#include <opm/simulators/linalg/gpusystem/GpuSystemPreconditioner.hpp>
+#include <opm/simulators/linalg/gpusystem/GpuSystemPreconditionerFactory.hpp>
+
+#define INSTANTIATE_GPU_SYSTEM(T)                                           \
+    template class Opm::gpusystem::GpuSystemPreconditioner<T>;              \
+    /* CPU well sub-solver -- new operator type not covered elsewhere */     \
+    template class Dune::FlexibleSolver<                                     \
+        Dune::MatrixAdapter<Opm::WWMatrixT<T>,                              \
+                            Opm::WellVectorT<T>,                            \
+                            Opm::WellVectorT<T>>>;
+
+INSTANTIATE_GPU_SYSTEM(double)
+
+#if FLOW_INSTANTIATE_FLOAT
+INSTANTIATE_GPU_SYSTEM(float)
+#endif
+\end{lstlisting}
+
+\subsection{Notes}
+
+\begin{itemize}
+  \item \texttt{FlexibleSolverWrapper<GpuRRMatrixT<T>, GpuVec<T>, SerialComm>}
+        is the type of \texttt{resSolver\_} and \texttt{resSmoother\_}.  If it
+        is not already fully instantiated in the \texttt{gpuistl} build unit,
+        add an explicit instantiation here as well.
+  \item The CPU \texttt{Dune::FlexibleSolver<WellOperator>} is a new
+        instantiation not covered by any existing \texttt{FlexibleSolver\_impl}
+        call site, hence the explicit line.
+  \item The \texttt{PreconditionerFactory} for the GPU system operator type
+        (\texttt{GpuSystemSeqOpT}) is registered via
+        \texttt{GpuSystemPreconditionerFactory.hpp}
+        (Section~\ref{sec:factory}).
+\end{itemize}
+
+% ===================================================================
+\section{File 2: \texttt{GpuSystemPreconditionerFactory.hpp} (new)}
+\label{sec:factory}
+% ===================================================================
+
+\subsection{Purpose}
+
+Registers the \texttt{"gpu\_system\_cpr"} creator in the GPU operator's
+\texttt{PreconditionerFactory}, exactly as \texttt{system/SystemPreconditionerFactory.hpp}
+does for the CPU path.
+
+\subsection{Location}
+
+\begin{center}
+\texttt{opm-simulators/opm/simulators/linalg/gpusystem/GpuSystemPreconditionerFactory.hpp}
+\end{center}
+
+\subsection{Type definitions required}
+
+\begin{lstlisting}[caption={Type aliases at the top of the factory header}]
+// GPU system operator: wraps GpuSystemMatrixT for use with FlexibleSolver.
+template<typename Scalar>
+using GpuSystemSeqOpT = Dune::MatrixAdapter<
+    GpuSystemMatrixT<Scalar>,
+    GpuSystemVectorT<Scalar>,
+    GpuSystemVectorT<Scalar>>;
+\end{lstlisting}
+
+\subsection{Factory specialisation structure}
+
+\begin{lstlisting}[caption={Sketch of StandardPreconditioners specialisation}]
+template<typename Scalar>
+struct StandardPreconditioners<
+    GpuSystemSeqOpT<Scalar>,
+    Dune::Amg::SequentialInformation>
+{
+    using O = GpuSystemSeqOpT<Scalar>;
+    using C = Dune::Amg::SequentialInformation;
+    using F = PreconditionerFactory<O, C>;
+    using V = GpuSystemVectorT<Scalar>;
+    using P = PropertyTree;
+    using PrecPtr = typename F::PrecPtr;
+
+    static void add() {
+        F::addCreator("gpu_system_cpr",
+            [](const O& op, const P& prm,
+               const std::function<V()>& weightsCalc,
+               std::size_t pressureIndex) -> PrecPtr
+            {
+                const auto& S = op.getmat();  // GpuSystemMatrixT<Scalar>
+                // Extract reservoir weights for the CPR sub-solver.
+                // The weights calc is over GpuVec (reservoir-only); wrap to
+                // match the GpuSystemVectorT weightsCalc signature passed in.
+                using GpuVec = gpuistl::GpuVector<Scalar>;
+                std::function<GpuVec()> resWeightsCalc; // set from weightsCalc
+                const auto prm_precond = prm.get_child("preconditioner");
+                // cpuD is needed for the CPU well sub-solver constructor.
+                // ISTLSolverGPUSystem must pass it via the operator or prm.
+                // See Section 3 for how cpuD is stored in ISTLSolverGPUSystem.
+                const WWMatrixT<Scalar>& cpuD = /* retrieved from context */;
+                return std::make_shared<
+                    GpuSystemPreconditioner<Scalar>>(
+                        S, cpuD, resWeightsCalc, pressureIndex, prm_precond);
+            });
+    }
+};
+\end{lstlisting}
+
+\paragraph{Communicator choice.}
+\texttt{StandardPreconditioners\_gpu\_serial.hpp} uses
+\texttt{Dune::Amg::SequentialInformation} as the communicator; use the same
+specialisation key here.
+
+\paragraph{Passing \texttt{cpuD}.}
+The CPU copy of the well--well matrix $D$ is needed by the
+\texttt{GpuSystemPreconditioner} constructor but is not part of the standard
+factory interface.  Two options:
+\begin{enumerate}
+  \item Store \texttt{cpuD} in the \texttt{GpuSystemSeqOpT} wrapper (add a
+        getter).
+  \item Pass \texttt{cpuD} through the \texttt{PropertyTree} by serialising a
+        pointer (fragile; not recommended).
+\end{enumerate}
+\textbf{Recommendation}: extend \texttt{GpuSystemSeqOpT} with a
+\texttt{getCpuD() const} getter, and retrieve it from \texttt{op} in the
+creator lambda.
+
+% ===================================================================
+\section{File 3: \texttt{ISTLSolverGPUSystem.hpp} (new)}
+\label{sec:gpu-solver}
+% ===================================================================
+
+\subsection{Purpose}
+
+GPU solver class that orchestrates the full linear solve:
+\begin{enumerate}
+  \item Collect and merge per-well matrices on CPU (\texttt{WellMatrixMerger}).
+  \item Upload all four blocks ($A$, $B$, $C$, $D$) to GPU
+        (\texttt{GpuSparseMatrixWrapper::fromMatrix} / \texttt{updateNonzeroValues}).
+  \item Build or update \texttt{GpuSystemPreconditioner}.
+  \item Run the outer Krylov iteration over \texttt{GpuSystemVectorT}.
+  \item Copy the reservoir solution back to the CPU output vector; expose the
+        well solution via \texttt{getWellSolution()}.
+\end{enumerate}
+
+\subsection{Location}
+
+\begin{center}
+\texttt{opm-simulators/opm/simulators/linalg/gpusystem/ISTLSolverGPUSystem.hpp}
+\end{center}
+
+\subsection{Base class}
+
+\texttt{AbstractISTLSolver<TypeTag>} (not \texttt{ISTLSolverGPUISTL<TypeTag>}
+or \texttt{ISTLSolver<TypeTag>}).
+This avoids the private-member barrier of \texttt{ISTLSolverGPUISTL} while
+still participating in the solver dispatch hierarchy.
+Communications, property-tree, and weight-calculator infrastructure are owned
+directly by \texttt{ISTLSolverGPUSystem}.
+The \texttt{prepare()} and \texttt{solve()} virtual methods are overridden.
+
+\subsection{Data members}
+
+\begin{lstlisting}[caption={Additional data members in ISTLSolverGPUSystem}]
+// GPU reservoir matrix and RHS
+std::optional<GpuSparseMatrix>  gpuA_;
+std::optional<GpuVec>           gpuRhs_;
+
+// GPU well matrices (B=WR 4x3, C=RW 3x4, D=WW 4x4)
+// B and C have non-square blocks: stored as scalar CSR (GpuSparseMatrixGeneric).
+// D has square 4x4 blocks: uses standard GpuSparseMatrix (BSR).
+std::optional<gpuistl::GpuSparseMatrixGeneric<Scalar>> gpuB_;
+std::optional<gpuistl::GpuSparseMatrixGeneric<Scalar>> gpuC_;
+std::optional<GpuSparseMatrix>                         gpuD_;
+
+// CPU-side merged well matrices (owned, produced by WellMatrixMerger)
+WRMatrixT<Scalar>    mergedB_;
+RWMatrixT<Scalar>    mergedC_;
+WWMatrixT<Scalar>    mergedD_;
+WellVectorT<Scalar>  mergedWellResidual_;
+std::vector<int>     wellDofOffsets_;
+WellVectorT<Scalar>  cpuWellSolution_;
+
+// Non-owning view over the four GPU blocks
+GpuSystemMatrixT<Scalar> sysMatrix_;
+
+// GPU work vectors for the outer Krylov iteration (optional so they
+// can be created via emplace(), bypassing GpuVector zero-resize issues)
+std::optional<GpuSystemVectorT<Scalar>> sysX_;
+std::optional<GpuSystemVectorT<Scalar>> sysRhs_;
+
+// Outer solver and preconditioner
+std::unique_ptr<GpuSystemSeqOp> sysOp_;
+std::unique_ptr<OuterSolverT>   sysSolver_;
+SysPrecondT*                    sysPrecond_ = nullptr;  // non-owning
+
+bool sysInitialized_ = false;
+std::size_t cachedWellDofs_ = 0;
+\end{lstlisting}
+
+\subsection{\texttt{prepare()} override}
+
+\begin{lstlisting}[caption={prepare() logic}]
+void prepare(const SparseMatrixAdapter& M, Vector& b) override {
+    prepare(M.istlMatrix(), b);
+}
+
+void prepare(const Matrix& M, Vector& b) override {
+    prepareGpuSystemSolver(M, b);
+}
+
+void prepareGpuSystemSolver(const Matrix& M, Vector& b) {
+    // 1. Upload reservoir matrix to GPU
+    if (!gpuA_)
+        gpuA_.emplace(GpuSparseMatrix::fromMatrix(M));
+    else
+        gpuA_->updateNonzeroValues(M, /*synchronize=*/true);
+
+    // 2. Upload reservoir RHS to GPU
+    if (!gpuRhs_)
+        gpuRhs_.emplace(b);
+    else
+        gpuRhs_->copyFromHostAsync(b);
+
+    // 3. Collect and merge per-well B/C/D matrices on CPU
+    std::vector<WRMatrixT<Scalar>> b_mats; /* ... */
+    simulator_.problem().wellModel()
+        .addBCDMatrix(b_mats, c_mats, d_mats, wcells, residuals);
+
+    WellMatrixMerger<Scalar> merger(M.N());
+    for (size_t i = 0; i < b_mats.size(); ++i)
+        merger.addWell(b_mats[i], c_mats[i], d_mats[i],
+                       wcells[i], i, "Well" + std::to_string(i+1),
+                       residuals[i]);
+    merger.finalize();
+    mergedWellResidual_ = std::move(merger.getMergedWellResidual());
+    wellDofOffsets_ = std::move(merger.getWellDofOffsets());
+    const std::size_t newWellDofs = merger.getMergedD().N();
+    const bool needRebuild = !sysInitialized_
+                          || (newWellDofs != cachedWellDofs_);
+    mergedB_ = std::move(merger.getMergedB());
+    mergedC_ = std::move(merger.getMergedC());
+    mergedD_ = std::move(merger.getMergedD());
+    cachedWellDofs_ = newWellDofs;
+
+    // 4. Upload well matrices to GPU
+    // B (4x3) and C (3x4): non-square, always rebuilt as scalar CSR
+    gpuB_.emplace(makeNonSquareScalarGpuMatrix<Scalar,
+                  numWellDofs, numResDofs>(mergedB_));
+    gpuC_.emplace(makeNonSquareScalarGpuMatrix<Scalar,
+                  numResDofs, numWellDofs>(mergedC_));
+    // D (4x4): square, incremental update when possible
+    if (needRebuild || !gpuD_)
+        gpuD_.emplace(GpuSparseMatrix::fromMatrix(mergedD_));
+    else
+        gpuD_->updateNonzeroValues(mergedD_, /*synchronize=*/true);
+
+    // 5. Set block pointers in system view
+    sysMatrix_.A    = &*gpuA_;
+    sysMatrix_.B    = &*gpuB_;
+    sysMatrix_.C    = &*gpuC_;
+    sysMatrix_.D    = &*gpuD_;
+    sysMatrix_.cpuD = &mergedD_;
+
+    // 6. Rebuild or update preconditioner
+    if (needRebuild) {
+        createGpuSystemSolver();
+        sysInitialized_ = true;
+    } else {
+        sysPrecond_->update();
+    }
+}
+\end{lstlisting}
+
+\subsection{\texttt{solve()} override}
+
+\begin{lstlisting}[caption={solve() logic}]
+bool solve(Vector& x, SimulatorReportSingle* report_ptr) override {
+    ++solveCount_;
+
+    // Forward report pointer to the system preconditioner for timing.
+    if (auto* p = dynamic_cast<GpuSystemPreconditioner<Scalar>*>(sysPrecond_))
+        p->setSimulatorReportPointer(report_ptr);
+
+    const std::size_t nRes  = gpuA_->N() * numResDofs;
+    const std::size_t nWell = gpuD_->N() * numWellDofs;
+
+    // Build GPU system RHS.
+    // Reservoir part: already uploaded during prepare().
+    // Well part: upload from CPU merged residual.
+    if (!sysRhs_ || sysRhs_->res.dim() != nRes
+                  || sysRhs_->well.dim() != nWell)
+        sysRhs_.emplace(nRes, nWell);
+    sysRhs_->res = *gpuRhs_;
+    sysRhs_->well.copyFromHost(mergedWellResidual_);
+
+    // Zero-initialise solution vector.
+    if (!sysX_ || sysX_->res.dim() != nRes
+                || sysX_->well.dim() != nWell)
+        sysX_.emplace(nRes, nWell);
+    *sysX_ = Scalar(0);
+
+    // Outer Krylov solve.
+    Dune::InverseOperatorResult result;
+    sysSolver_->apply(*sysX_, *sysRhs_, result);
+    lastSeenIterations_ = result.iterations;
+
+    // Copy reservoir solution GPU -> CPU.
+    sysX_->res.copyToHost(x);
+
+    // Copy well solution GPU -> CPU for getWellSolution().
+    cpuWellSolution_.resize(gpuD_->N());
+    sysX_->well.copyToHost(cpuWellSolution_);
+
+    return checkConvergence(result);
+}
+
+std::optional<WellSolutionView> getWellSolution() const override {
+    if (cpuWellSolution_.N() == 0 || wellDofOffsets_.empty())
+        return std::nullopt;
+    return WellSolutionView{cpuWellSolution_, wellDofOffsets_};
+}
+\end{lstlisting}
+
+\subsection{Outer Krylov solver over \texttt{GpuSystemVectorT}}
+
+The existing GPU Krylov machinery in \texttt{ISTLSolverGPUISTL} operates on a flat
+\texttt{GpuVector}; \texttt{GpuSystemVectorT} is a struct of two
+\texttt{GpuVector}s.  Two implementation paths:
+
+\begin{description}
+  \item[Option A (flatten)] Allocate a single GPU vector of size
+        $n_r \cdot \texttt{numResDofs} + n_w \cdot \texttt{numWellDofs}$;
+        partition via offset pointers.  Avoids a new \texttt{FlexibleSolverWrapper}
+        instantiation, but requires adapting \texttt{GpuSystemMatrixT::mv} and
+        the preconditioner interface to work on flat views.
+  \item[Option B (wrapper)] Instantiate
+        \texttt{FlexibleSolverWrapper<GpuSystemMatrixT<T>, GpuSystemVectorT<T>, SerialComm>}.
+        Cleaner; reuses the existing outer-solver dispatch infrastructure; no
+        pointer arithmetic.
+\end{description}
+
+\textbf{Recommendation}: Option B.  Verify that
+\texttt{FlexibleSolverWrapper} and the GPU Krylov solvers (BiCGSTAB, GMRES)
+require only the standard \texttt{GpuVector} dot/norm operations, or check
+whether \texttt{GpuSystemVectorT} needs to provide them.
+
+\subsection{Key challenge: rectangular $B$ and $C$ blocks}
+
+The off-diagonal blocks have rectangular local blocks ($4\times 3$ for $B$,
+$3\times 4$ for $C$).  \texttt{GpuSparseMatrixWrapper} dispatches to BSR
+format, which requires square blocks.
+
+\paragraph{First-step fallback (recommended).}
+Perform $B \mathbf{x}$ and $C \mathbf{x}$ on CPU:
+\begin{enumerate}
+  \item Copy GPU reservoir/well vector to CPU (\texttt{copyToHost}).
+  \item Execute the CPU BCRS SpMV.
+  \item Copy result to GPU (\texttt{copyFromHost}).
+\end{enumerate}
+Wrap this in a helper method \texttt{cpuUsmv(mergedB\_, gpuVec, result)} inside
+\texttt{ISTLSolverGPUSystem}.  The round-trip cost is negligible compared to
+the reservoir CPR solve.
+
+\paragraph{Future work.}
+Replace the CPU fallback with GPU SpMV once it is confirmed that either:
+\begin{itemize}
+  \item the generic cuSPARSE path in \texttt{GpuSparseMatrixWrapper} handles
+        non-square blocks via scalar (block-size-1) storage, or
+  \item cuSPARSE BSR can be called with rectangular block dimensions.
+\end{itemize}
+
+% ===================================================================
+\section{File 4: Modify \texttt{ISTLSolverRuntimeOptionProxy.hpp}}
+\label{sec:proxy}
+% ===================================================================
+
+\subsection{Location and current state}
+
+\begin{center}
+\texttt{opm-simulators/opm/simulators/linalg/ISTLSolverRuntimeOptionProxy.hpp}
+\end{center}
+
+Lines~159--177 of \texttt{createSolver()} check
+\texttt{Parameters::UseSystemSolver}.  If true, a hard error is thrown for any
+non-CPU backend (line~162--166).
+
+\subsection{Required change}
+
+\begin{lstlisting}[caption={Modified UseSystemSolver branch in createSolver()}]
+if (Parameters::Get<Parameters::UseSystemSolver>()) {
+    if constexpr (Indices::numEq == 3) {
+        const auto backend =
+            Parameters::linearSolverAcceleratorTypeFromCLI();
+        if (backend == Parameters::LinearSolverAcceleratorType::CPU) {
+            istlSolver_ =
+                std::make_unique<ISTLSolverSystem<TypeTag>>(
+                    simulator, std::forward<Args>(args)...);
+        }
+#if HAVE_CUDA
+        else if (backend ==
+                 Parameters::LinearSolverAcceleratorType::GPU) {
+            istlSolver_ =
+                std::make_unique<gpusystem::ISTLSolverGPUSystem<TypeTag>>(
+                    simulator, std::forward<Args>(args)...);
+        }
+#endif
+        else {
+            OPM_THROW(std::invalid_argument,
+                "UseSystemSolver only supports CPU or GPU backends.");
+        }
+    } else {
+        OPM_THROW(std::invalid_argument,
+            "The system solver requires numEq == 3 (3-phase blackoil). "
+            "This model has " +
+            std::to_string(Indices::numEq) + " equations.");
+    }
+    return;
+}
+\end{lstlisting}
+
+\subsection{Include to add}
+
+\begin{lstlisting}
+#include <opm/simulators/linalg/gpusystem/ISTLSolverGPUSystem.hpp>
+\end{lstlisting}
+
+% ===================================================================
+\section{File 5: Modify \texttt{ISTLSolverGPUISTL.hpp}}
+\label{sec:gpuistl}
+% ===================================================================
+
+\subsection{Location and current state}
+
+\begin{center}
+\texttt{opm-simulators/opm/simulators/linalg/gpuistl/ISTLSolverGPUISTL.hpp}
+\end{center}
+
+Lines~126--129 throw a hard error when
+\texttt{MatrixAddWellContributions=false}:
+\begin{lstlisting}
+if (!Parameters::Get<Parameters::MatrixAddWellContributions>()) {
+    OPM_THROW(std::logic_error,
+        "Well operators are currently not supported for the GPU "
+        "backend.  Use --matrix-add-well-contributions=true ...");
+}
+\end{lstlisting}
+
+\subsection{Required change}
+
+Guard the error so it fires only when \texttt{UseSystemSolver} is also false:
+\begin{lstlisting}
+if (!Parameters::Get<Parameters::MatrixAddWellContributions>()
+    && !Parameters::Get<Parameters::UseSystemSolver>()) {
+    OPM_THROW(std::logic_error,
+        "Well operators are currently not supported for the GPU "
+        "backend.  Use --matrix-add-well-contributions=true ...");
+}
+\end{lstlisting}
+
+This allows \texttt{ISTLSolverGPUSystem} (which inherits from
+\texttt{ISTLSolverGPUISTL} and requires
+\texttt{matrix\_add\_well\_contributions=false}) to construct its base class
+without triggering the error.
+
+% ===================================================================
+\section{File 6: Modify \texttt{setupPropertyTree.hpp/.cpp}}
+\label{sec:setup}
+% ===================================================================
+
+\subsection{Declaration (in \texttt{setupPropertyTree.hpp})}
+
+\begin{lstlisting}
+PropertyTree setupGpuSystemCPR(const std::string& conf,
+                                const FlowLinearSolverParameters& p);
+\end{lstlisting}
+
+\subsection{Implementation (in \texttt{setupPropertyTree.cpp})}
+
+Mirror \texttt{setupSystemCPR()} (line~471) but replace CPU-only preconditioner
+names with GPU-capable equivalents:
+
+\begin{lstlisting}[caption={setupGpuSystemCPR() implementation sketch}]
+PropertyTree
+setupGpuSystemCPR(const std::string& /*conf*/,
+                  const FlowLinearSolverParameters& p)
+{
+    using namespace std::string_literals;
+    PropertyTree prm;
+
+    // Outer solver
+    prm.put("maxiter", p.linear_solver_maxiter_);
+    prm.put("tol",     p.linear_solver_reduction_);
+    prm.put("verbosity", p.linear_solver_verbosity_);
+    prm.put("solver", getSolverString(p));  // bicgstab / gmres / flexgmres
+
+    prm.put("preconditioner.type", "gpu_system_cpr"s);
+
+    // Reservoir smoother: GPU DILU (single iteration)
+    prm.put("preconditioner.reservoir_smoother.maxiter", 1);
+    prm.put("preconditioner.reservoir_smoother.tol",
+            p.linear_solver_reduction_);
+    prm.put("preconditioner.reservoir_smoother.verbosity", 0);
+    prm.put("preconditioner.reservoir_smoother.solver", "loopsolver"s);
+    prm.put("preconditioner.reservoir_smoother.preconditioner.type",
+            "dilu"s);  // GPU DILU
+
+    // Reservoir solver: CPR with GPU DILU fine smoother and AMG coarse solver
+    prm.put("preconditioner.reservoir_solver.maxiter", 1);
+    prm.put("preconditioner.reservoir_solver.tol",
+            p.linear_solver_reduction_);
+    prm.put("preconditioner.reservoir_solver.verbosity", 0);
+    prm.put("preconditioner.reservoir_solver.solver", "loopsolver"s);
+    prm.put("preconditioner.reservoir_solver.preconditioner.type",
+            "cpr"s);
+    prm.put("preconditioner.reservoir_solver.preconditioner.weight_type",
+            "trueimpes"s);
+    prm.put("preconditioner.reservoir_solver.preconditioner.finesmoother"
+            ".type", "dilu"s);  // GPU DILU
+    prm.put("preconditioner.reservoir_solver.preconditioner.coarsesolver"
+            ".solver", "loopsolver"s);
+    prm.put("preconditioner.reservoir_solver.preconditioner.coarsesolver"
+            ".preconditioner.type", "amg"s);
+
+    // Well solver: CPU UMFPACK (GPU-native option: dilu)
+    prm.put("preconditioner.well_solver.maxiter", 1);
+    prm.put("preconditioner.well_solver.tol",
+            p.linear_solver_reduction_);
+    prm.put("preconditioner.well_solver.verbosity", 0);
+    prm.put("preconditioner.well_solver.solver", "umfpack"s);
+    prm.put("preconditioner.well_solver.preconditioner.type",
+            "dilu"s);
+
+    return prm;
+}
+\end{lstlisting}
+
+\subsection{Wire into the selection map}
+
+In \texttt{setupPropertyTree()} (around line~243), add:
+\begin{lstlisting}
+if (conf == "gpu_system_cpr" || conf == "gpu_system_solver")
+    return setupGpuSystemCPR(conf, p);
+\end{lstlisting}
+
+% ===================================================================
+\section{File 7: Modify \texttt{StandardPreconditioners\_gpu\_serial.hpp}}
+\label{sec:stdprec}
+% ===================================================================
+
+\subsection{Location}
+
+\begin{center}
+\texttt{opm-simulators/opm/simulators/linalg/StandardPreconditioners\_gpu\_serial.hpp}
+\end{center}
+
+\subsection{Required change}
+
+Add a \texttt{"gpu\_system\_cpr"} creator inside the existing
+\texttt{StandardPreconditioners<Operator, SequentialInformation, \ldots>::add()}
+method.
+
+\begin{lstlisting}[caption={gpu\_system\_cpr creator in add()}]
+F::addCreator("gpu_system_cpr",
+    [](const O& op, const P& prm,
+       const std::function<V()>& weightsCalc,
+       std::size_t pressureIndex) -> PrecPtr
+    {
+        using Scalar = field_type;
+        // op must be a GpuSystemSeqOpT; dynamic_cast to verify.
+        const auto& sysOp =
+            dynamic_cast<const gpusystem::GpuSystemSeqOpT<Scalar>&>(op);
+
+        const auto& S = sysOp.getmat();   // GpuSystemMatrixT<Scalar>
+        const auto& cpuD = sysOp.getCpuD(); // WWMatrixT<Scalar>
+
+        // Build reservoir-only weights calculator from the system one.
+        using GpuVec = gpuistl::GpuVector<Scalar>;
+        std::function<GpuVec()> resWeightsCalc;
+        if (weightsCalc) {
+            resWeightsCalc = [weightsCalc]() {
+                return weightsCalc().res;  // extract reservoir part
+            };
+        }
+
+        const auto precPrm = prm.get_child("preconditioner");
+        return std::make_shared<
+            gpusystem::GpuSystemPreconditioner<Scalar>>(
+                S, cpuD, resWeightsCalc, pressureIndex, precPrm);
+    });
+\end{lstlisting}
+
+\subsection{Include to add}
+
+\begin{lstlisting}
+#include <opm/simulators/linalg/gpusystem/GpuSystemPreconditionerFactory.hpp>
+\end{lstlisting}
+
+% ===================================================================
+\section{CPU$\leftrightarrow$GPU Data-Transfer Summary}
+\label{sec:datatransfer}
+% ===================================================================
+
+Table~\ref{tab:transfers} summarises every CPU$\leftrightarrow$GPU copy that
+occurs during \texttt{ISTLSolverGPUSystem::prepare()} and \texttt{solve()}.
+
+\begin{table}[h]
+\centering
+\caption{CPU$\leftrightarrow$GPU data transfers for \texttt{ISTLSolverGPUSystem}.}
+\label{tab:transfers}
+\begin{tabular}{llll}
+\toprule
+\textbf{Data} & \textbf{Direction} & \textbf{When} & \textbf{API} \\
+\midrule
+Reservoir matrix $A$ & CPU$\to$GPU & First call & \texttt{fromMatrix()} \\
+Reservoir matrix $A$ & CPU$\to$GPU & Subsequent calls & \texttt{updateNonzeroValues()} \\
+Off-diagonal $B$, $C$ & CPU$\to$GPU & Same as $A$ & same \\
+Well matrix $D$ & CPU$\to$GPU & Same as $A$ & same \\
+Reservoir RHS $\mathbf{b}_r$ & CPU$\to$GPU & Every \texttt{solve()} & \texttt{GpuSystemVectorT::fromCpu()} \\
+Well RHS $\mathbf{b}_w$ & CPU$\to$GPU & Every \texttt{solve()} & same \\
+Well residual (Stages 2, 3) & GPU$\to$CPU & Inside \texttt{apply()} & \texttt{GpuVector::copyToHost()} \\
+Well solution (Stages 2, 3) & CPU$\to$GPU & Inside \texttt{apply()} & \texttt{GpuVector::copyFromHost()} \\
+Reservoir solution $\mathbf{x}_r$ & GPU$\to$CPU & End of \texttt{solve()} & \texttt{GpuSystemVectorT::toCpu()} \\
+CPR weights & CPU$\to$GPU & Each \texttt{update()} & \texttt{copyFromHostAsync()} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ===================================================================
+\section{Open Issues}
+\label{sec:openissues}
+% ===================================================================
+
+\begin{enumerate}
+  \item \textbf{Rectangular $B$/$C$ SpMV.}
+        \texttt{GpuSparseMatrixWrapper} uses BSR, which requires square local
+        blocks.  $B$ has $4\times 3$ blocks and $C$ has $3\times 4$ blocks.
+        Verify whether the generic cuSPARSE API path inside the wrapper handles
+        these, or implement the CPU fallback described in
+        Section~\ref{sec:gpu-solver}.
+
+  \item \textbf{\texttt{FlexibleSolverWrapper} with \texttt{comm=nullptr}.}
+        The serial constructor path passes \texttt{comm=nullptr}.  Confirm this
+        is a safe sentinel in \texttt{FlexibleSolverWrapper.cpp} before
+        deploying.
+
+  \item \textbf{\texttt{GpuVector::copyToHost/copyFromHost} for block size 4.}
+        The well round-trip relies on \texttt{GpuVector}'s
+        \texttt{BlockVector<FieldVector<Scalar,4>>} overloads.  Expected to
+        work but has not yet been tested at run time.
+
+  \item \textbf{Outer Krylov solver over \texttt{GpuSystemVectorT}.}
+        The existing GPU Krylov solvers (BiCGSTAB, GMRES) operate on
+        \texttt{GpuVector}; \texttt{GpuSystemVectorT} is a struct of two
+        \texttt{GpuVector}s.  Option B (instantiate
+        \texttt{FlexibleSolverWrapper<GpuSystemMatrixT, GpuSystemVectorT,
+        SerialComm>}) is recommended; verify that the Krylov implementations
+        require only standard dot/norm/axpy operations that can be provided by
+        a custom vector type.
+\end{enumerate}
+
+% ===================================================================
+\section{Build and Verification}
+\label{sec:verification}
+% ===================================================================
+
+\subsection{Build}
+
+\begin{lstlisting}[language=bash]
+cd opm-simulators/build
+make -j8 flow_blackoil
+\end{lstlisting}
+
+\subsection{Smoke test --- GPU system solver}
+
+\begin{lstlisting}[language=bash]
+./bin/flow_blackoil <DECK.DATA> \
+    --use-system-solver=true          \
+    --linear-solver-accelerator=gpu   \
+    --linear-solver=systemsolve_system_dilu_umfpack.json
+\end{lstlisting}
+
+\subsection{Regression --- CPU system solver must still pass}
+
+\begin{lstlisting}[language=bash]
+./bin/flow_blackoil <DECK.DATA> \
+    --use-system-solver=true          \
+    --linear-solver-accelerator=cpu
+\end{lstlisting}
+
+\subsection{Regression --- standard GPU solver (no system solver)}
+
+\begin{lstlisting}[language=bash]
+./bin/flow_blackoil <DECK.DATA> \
+    --linear-solver-accelerator=gpu
+\end{lstlisting}
+
+This exercises the guard change in \texttt{ISTLSolverGPUISTL.hpp}
+(Section~\ref{sec:gpuistl}) and confirms the non-system GPU path is unaffected.
+
+% ===================================================================
+\section{File Summary}
+\label{sec:summary}
+% ===================================================================
+
+\begin{table}[h]
+\centering
+\caption{All files for the GPU \texttt{system\_cpr} variant.  Paths relative
+to \texttt{opm-simulators/opm/simulators/}.}
+\label{tab:files}
+\begin{tabular}{lll}
+\toprule
+\textbf{File} & \textbf{Action} & \textbf{Purpose} \\
+\midrule
+\texttt{linalg/gpusystem/GpuSystemTypes.hpp}           & Done      & GPU type definitions \\
+\texttt{linalg/gpusystem/GpuSystemPreconditioner.hpp}  & Done      & GPU 3-stage preconditioner \\
+\texttt{linalg/gpusystem/GpuSystemPreconditioner.cpp}  & Add (new) & Explicit instantiations \\
+\texttt{linalg/gpusystem/GpuSystemPreconditionerFactory.hpp} & Add (new) & Factory registration \\
+\texttt{linalg/gpusystem/ISTLSolverGPUSystem.hpp}      & Add (new) & GPU solver class \\
+\midrule
+\texttt{linalg/ISTLSolverRuntimeOptionProxy.hpp}       & Modify    & Dispatch GPU+UseSystemSolver \\
+\texttt{linalg/gpuistl/ISTLSolverGPUISTL.hpp}          & Modify    & Relax well-contributions guard \\
+\texttt{linalg/setupPropertyTree.hpp/.cpp}             & Modify    & Add \texttt{setupGpuSystemCPR()} \\
+\texttt{linalg/StandardPreconditioners\_gpu\_serial.hpp} & Modify  & Register \texttt{gpu\_system\_cpr} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Files from the CPU integration (Table~1 of the companion document --- well
+interface, parameter registration, \texttt{WellMatrixMerger}, etc.) are shared
+and require no further changes.
+
+\end{document}

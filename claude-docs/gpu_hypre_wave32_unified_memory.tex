@@ -1,0 +1,996 @@
+% gpu_hypre_wave32_unified_memory.tex
+% Investigation report: Hypre BoomerAMG GPU backend broken and slow on the
+% AMD Radeon PRO W7900 (gfx1100, RDNA3). Root causes (warp-size mismatch,
+% unified memory without XNACK), fixes, and CPU vs GPU system_cpr benchmarks.
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tocloft}
+\usepackage{titlesec}
+
+% -------------------------------------------------------------------
+% Code listing styles
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+  showstringspaces=false,
+  tabsize=4,
+}
+
+\lstdefinestyle{json}{
+  basicstyle=\ttfamily\small,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+  showstringspaces=false,
+  tabsize=2,
+  literate=
+    *{:}{{{\color{blue!70!black}:}}}{1}
+     {,}{{{\color{blue!70!black},}}}{1}
+     {\{}{{{\color{blue!70!black}\{}}}{1}
+     {\}}{{{\color{blue!70!black}\}}}}{1}
+     {[}{{{\color{blue!70!black}[}}}{1}
+     {]}{{{\color{blue!70!black}]}}}{1},
+}
+
+\lstdefinestyle{shell}{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+  showstringspaces=false,
+  columns=fullflexible,
+}
+
+% Allow line breaks after underscores in long identifiers and paths.
+\let\origunderscore\_
+\renewcommand{\_}{\origunderscore\allowbreak}
+\emergencystretch=3em
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+}
+
+\title{Hypre BoomerAMG on the AMD Radeon PRO W7900\\[6pt]
+       \large Warp-size mismatch, unified memory without XNACK,\\
+       and CPU vs.\ GPU \texttt{system\_cpr} benchmarks}
+\author{opm-syssolver research}
+\date{7--9 November 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+\noindent
+Hypre BoomerAMG, used as the coarse (pressure) solver of the CPR stage inside
+the \texttt{system\_cpr} preconditioner, failed on the GPU of the research
+workstation: it aborted with \texttt{HYPRE\_BoomerAMGSolve ... Error code: 1}
+or hung with the CPU at 100\,\% and the GPU idle. The failure was traced to the
+Hypre build itself, not to OPM: Hypre~2.32.0 hard-codes a warp size of 64 for
+HIP, while the W7900 (\texttt{gfx1100}, RDNA3) executes compute kernels in
+\emph{wave32}. A small patch that sets the warp size to 32 makes BoomerAMG
+converge on the GPU. A second issue then appeared: the Hypre build used
+\emph{unified (managed) memory}, but this GPU has XNACK disabled, so managed
+memory is never migrated to VRAM; Hypre was $\sim$16$\times$ slower in setup and
+$\sim$43$\times$ slower in solve than it should be. Rebuilding without unified
+memory makes the GPU linear solve on Norne $1.24\times$ faster than the CPU,
+with the same iteration counts. This report explains the hardware background,
+the diagnosis, the fixes, the benchmark results, and the next steps.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Summary}
+\label{sec:summary}
+% ===================================================================
+
+\begin{enumerate}
+  \item \textbf{Bug 1 --- wrong results / hangs.} Hypre's device code assumes
+        64 threads per warp on every HIP target
+        (\texttt{HYPRE\_WARP\_SIZE = 64}). On \texttt{gfx1100} a hardware
+        wavefront has 32 lanes. Every warp-level primitive (shuffle reductions,
+        prefix sums, ballots, lane/warp indexing) is therefore wrong. BoomerAMG
+        fails in all configurations, also in Hypre's own \texttt{ij} test
+        driver without OPM.
+  \item \textbf{Fix 1.} A patched build (\texttt{HYPRE\_HIP\_WAVE32}) with warp
+        size 32 and a 64-bit full mask. The alternative of compiling Hypre in
+        wave64 mode (\texttt{-mwavefrontsize64}) was tried and crashes with an
+        illegal memory access.
+  \item \textbf{Bug 2 --- slow.} The Hypre build used
+        \texttt{--enable-unified-memory}. With XNACK off, managed allocations
+        are not migrated to the GPU. Hypre on GPU was slower than on the host
+        CPU (\texttt{ij}, $100^3$: setup 8.1\,s vs.\ 1.4\,s).
+  \item \textbf{Fix 2.} Rebuild without unified memory: \texttt{ij} setup
+        8.1\,s $\to$ 0.51\,s, solve 2.7\,s $\to$ 0.062\,s. Norne GPU
+        simulation 26\,min $\to$ 4.6\,min.
+  \item \textbf{Result.} On Norne (44\,431 cells), the GPU
+        \texttt{system\_cpr} with Hypre is $1.24\times$ faster than CPU in
+        linear solve (134.8\,s vs.\ 167.4\,s), $1.65\times$ faster per
+        preconditioner application, but still slower in AMG setup. On
+        SECTOR01\_MSW1 (14\,054 cells) the GPU is $2.8\times$ slower: the
+        problem is too small.
+  \item \textbf{No OPM rebuild needed.} \texttt{flow\_blackoil} uses
+        \texttt{RUNPATH}, so \texttt{LD\_LIBRARY\_PATH} selects the fixed
+        \texttt{libHYPRE}.
+\end{enumerate}
+
+% ===================================================================
+\section{Context and Test Setup}
+\label{sec:context}
+% ===================================================================
+
+\subsection{Solver configurations}
+
+Eight JSON configurations were created in \texttt{benchmark/hypre/}:
+\begin{center}
+\texttt{syscpr\_hypre\_<backend>\_stage0\_well\_<well>.json}
+\end{center}
+with \texttt{<backend>} $\in$ \{\texttt{cpu}, \texttt{gpu}\} and
+\texttt{<well>} $\in$ \{\texttt{umfpack}, \texttt{ilu0\_3}, \texttt{ilu0\_10},
+\texttt{ilu0\_20}\}. All share the same structure:
+
+\begin{itemize}
+  \item Outer solver: GMRES, \texttt{tol = 0.005}, \texttt{maxiter = 20}.
+  \item Preconditioner: \texttt{system\_cpr} with
+        \texttt{leading\_well\_solve = true} (Stage~0: a well solve before
+        the pressure stage).
+  \item Reservoir smoother: \texttt{loopsolver}, 1 iteration of DILU.
+  \item Reservoir solver: CPR, \texttt{trueimpes} weights,
+        \texttt{add\_wells = false}, \texttt{pre\_smooth = post\_smooth = 0},
+        coarse solver = \texttt{loopsolver}, 1 iteration of Hypre BoomerAMG.
+  \item Well solver: UMFPACK (direct) or \texttt{loopsolver} + ILU0 with a
+        fixed 3, 10 or 20 iterations (\texttt{tol = 1e-30}).
+\end{itemize}
+
+The BoomerAMG parameters are the OPM GPU defaults (from
+\texttt{setupHypreAMG} in \texttt{setupPropertyTree.cpp}), applied to
+\emph{both} CPU and GPU configurations so that only the hardware changes.
+The only difference between a CPU and a GPU file is \texttt{use\_gpu}.
+
+\begin{lstlisting}[style=json, caption={BoomerAMG block used in all configurations (\texttt{use\_gpu} is \texttt{false} in the CPU files).}]
+"preconditioner": {
+  "type": "hypre", "use_gpu": "true",
+  "print_level": "0", "max_iter": "1", "tolerance": "0.0",
+  "strong_threshold": "0.5", "agg_trunc_factor": "0.3",
+  "interp_type": "6", "max_levels": "15",
+  "relax_type": "16", "coarsen_type": "8",
+  "agg_num_levels": "0", "agg_interp_type": "6"
+}
+\end{lstlisting}
+
+\begin{table}[h]
+\centering
+\caption{Meaning of the BoomerAMG options that differ between OPM's CPU and GPU defaults.}
+\label{tab:amg-options}
+\small
+\begin{tabular}{llll}
+\toprule
+\textbf{Option} & \textbf{OPM CPU default} & \textbf{GPU default (used)} & \textbf{Why GPU differs} \\
+\midrule
+\texttt{coarsen\_type}    & 10 (HMIS)               & 8 (PMIS)        & sequential first pass \\
+\texttt{relax\_type}      & 13 ($\ell_1$ hybrid GS) & 16 (Chebyshev)  & GS sweeps are sequential \\
+\texttt{agg\_num\_levels} & 1                       & 0               & aggressive coarsening off \\
+\texttt{agg\_interp\_type}& 4 (multipass)           & 6 (ext+i)       & multipass is CPU-only \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Runs}
+
+\begin{itemize}
+  \item Binary: \texttt{pr/opm-simulators/build/bin/flow\_blackoil}, branch
+        \texttt{pr/system-cpr-stage0} (\texttt{80b40b231} + uncommitted
+        Stage~0 change).
+  \item Flags:
+\begin{lstlisting}[style=shell]
+--matrix-add-well-contributions=false --threads-per-process=1
+--output-extra-convergence-info=steps,iterations,performance
+--linear-solver-accelerator=cpu|gpu
+\end{lstlisting}
+  \item Driver: \texttt{benchmark/hypre/run.sh}; results in
+        \texttt{benchmark/hypre/results/<id>\_<model>/}.
+  \item Decks: \texttt{NORNE\_ATW2013} (44\,431 active cells, standard wells)
+        and \texttt{SECTOR01\_MSW1} (14\,054 active cells, single-branch
+        multisegment wells).
+\end{itemize}
+
+% ===================================================================
+\section{Hardware Background}
+\label{sec:hardware}
+% ===================================================================
+
+Both problems are caused by a mismatch between assumptions in the Hypre
+build and properties of this particular GPU. This section describes the
+relevant hardware in detail.
+
+\subsection{The workstation}
+
+\begin{table}[h]
+\centering
+\caption{Workstation hardware and software. ``Measured'' values come from
+\texttt{rocminfo}, \texttt{rocm-smi} and \texttt{/sys}; ``spec'' values are
+vendor specifications, not measured here.}
+\label{tab:hw}
+\begin{tabular}{lll}
+\toprule
+\textbf{Item} & \textbf{Value} & \textbf{Source} \\
+\midrule
+GPU                    & AMD Radeon PRO W7900 (Navi~31)             & measured \\
+GPU ISA                & \texttt{gfx1100} (RDNA3)                   & measured \\
+Compute units          & 96 CUs, 2 SIMDs per CU, 6 shader engines   & measured \\
+Wavefront size         & \textbf{32}                                & measured \\
+Max waves per CU       & 32                                         & measured \\
+Max clock              & 1760\,MHz                                  & measured \\
+VRAM                   & 48\,GB (48\,301\,604\,864 B), GDDR6        & measured \\
+Caches                 & L1 32\,KB, L2 6\,MB, Infinity Cache 96\,MB & measured \\
+LDS per workgroup      & 64\,KB                                     & measured \\
+XNACK                  & \textbf{disabled}                          & measured \\
+Coherent host access   & \texttt{FALSE}                             & measured \\
+\texttt{amdgpu.noretry}& $-1$ (driver default)                      & measured \\
+PCIe link              & 4.0 $\times$16 (16\,GT/s, 16 lanes)        & measured \\
+Memory bandwidth       & $\sim$864\,GB/s                            & spec \\
+FP32 / FP64 peak       & $\sim$61 / $\sim$1.9 TFLOPS (FP64 = 1/32)  & spec \\
+\midrule
+CPU                    & AMD Ryzen 9 7900, 12 cores / 24 threads, Zen~4 & measured \\
+Host RAM               & 62\,GB, dual-channel DDR5                  & measured \\
+\midrule
+OS kernel              & Linux 6.17.0-20-generic                    & measured \\
+ROCm / HIP             & 7.1.1 / 7.1.52802                          & measured \\
+Compiler               & AMD clang 20.0.0git (roc-7.1.1)            & measured \\
+Hypre                  & 2.32.0                                     & measured \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two lines of Table~\ref{tab:hw} matter most: \textbf{wavefront size 32} and
+\textbf{XNACK disabled}.
+
+\subsection{Wavefronts, warps and the RDNA/CDNA split}
+
+A GPU kernel launches thousands of threads, grouped into \emph{workgroups}
+(CUDA: thread blocks). Inside the hardware, threads are executed in fixed-size
+groups that share one instruction stream: a \emph{warp} on NVIDIA and a
+\emph{wavefront} on AMD. All lanes of a wavefront execute the same
+instruction at the same time (SIMT).
+
+Algorithms written for GPUs often rely on the warp size, because threads of
+the same warp can exchange data directly through registers, without shared
+memory and without barriers:
+
+\begin{itemize}
+  \item \textbf{Shuffles} (\texttt{\_\_shfl}, \texttt{\_\_shfl\_down},
+        \texttt{\_\_shfl\_xor}): read a register of another lane.
+  \item \textbf{Ballot / any / all}: build a bit mask with one bit per lane.
+  \item \textbf{Warp reductions and prefix sums}: built from
+        $\log_2(\text{warp size})$ shuffle steps.
+  \item \textbf{Lane and warp indices}: computed as
+        \texttt{tid~\&~(WARP\_SIZE-1)} and
+        \texttt{tid~>{}>~log2(WARP\_SIZE)}.
+\end{itemize}
+
+The warp size is a hardware property:
+
+\begin{table}[h]
+\centering
+\caption{Warp/wavefront width by GPU family.}
+\label{tab:wave}
+\small
+\begin{tabular}{lp{0.48\textwidth}l}
+\toprule
+\textbf{Family} & \textbf{Examples} & \textbf{Compute width} \\
+\midrule
+NVIDIA (all)        & A100, H100, RTX            & 32 \\
+AMD CDNA / GCN      & MI100, MI250X, MI300 (\texttt{gfx90a}, \texttt{gfx942}) & 64 \\
+AMD RDNA 1/2/3/4    & RX 6000/7000, PRO W7900 (\texttt{gfx10xx}, \texttt{gfx11xx}, \texttt{gfx12xx}) & \textbf{32} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+AMD has two GPU lines. The data-centre line (GCN, then CDNA) uses wave64. The
+graphics/workstation line (RDNA) introduced wave32 as its native compute mode.
+RDNA can also execute wave64 (the compiler flag
+\texttt{-mwavefrontsize64}), but ROCm compiles compute code for RDNA in wave32
+by default, and the ROCm libraries (rocPRIM, rocThrust, rocSPARSE) are built
+and tuned that way.
+
+HPC libraries with HIP support were developed and tested mainly on CDNA
+systems (e.g.\ Frontier, El~Capitan). Hypre's HIP backend inherited the
+assumption ``HIP $\Rightarrow$ 64 lanes''.
+
+\subsection{How Hypre hard-codes the warp size}
+
+In Hypre~2.32.0 (\texttt{src/utilities/device\_utils.h}):
+
+\begin{lstlisting}[style=cpp, caption={Warp-size definition in Hypre 2.32.0.}]
+#if defined(HYPRE_USING_CUDA) || defined(HYPRE_USING_SYCL)
+#define HYPRE_WARP_SIZE       32
+#define HYPRE_WARP_BITSHIFT   5
+#define HYPRE_WARP_FULL_MASK  0xFFFFFFFF
+#elif defined(HYPRE_USING_HIP)
+#define HYPRE_WARP_SIZE       64
+#define HYPRE_WARP_BITSHIFT   6
+#define HYPRE_WARP_FULL_MASK  0xFFFFFFFFFFFFFFF
+#endif
+\end{lstlisting}
+
+The macro is a compile-time constant used in 716 places, across
+\texttt{parcsr\_ls} (BoomerAMG: coarsening, interpolation, relaxation),
+\texttt{parcsr\_mv}, \texttt{seq\_mv} (SpMV, SpGEMM) and \texttt{utilities}.
+Two typical helpers:
+
+\begin{lstlisting}[style=cpp, caption={Lane index and warp reduction in Hypre.}]
+hypre_int hypre_gpu_get_lane_id(hypre_DeviceItem &item)
+{
+   return hypre_gpu_get_thread_id<dim>(item) & (HYPRE_WARP_SIZE - 1);
+}
+
+T warp_reduce_sum(hypre_DeviceItem &item, T in)
+{
+   for (hypre_int d = HYPRE_WARP_SIZE >> 1; d > 0; d >>= 1)
+   {
+      in += __shfl_down_sync(HYPRE_WARP_FULL_MASK, in, d);
+   }
+   return in;
+}
+\end{lstlisting}
+
+\subsection{What goes wrong with 64 on a wave32 GPU}
+
+With \texttt{HYPRE\_WARP\_SIZE = 64} on hardware whose wavefront has 32
+lanes:
+
+\begin{enumerate}
+  \item \textbf{Reductions are wrong.} In \texttt{warp\_reduce\_sum} the first
+        step is \texttt{\_\_shfl\_down(in, 32)}. In a 32-lane wavefront, lane
+        $i+32$ does not exist; HIP then returns the caller's own value, so
+        every lane computes \texttt{in += in}. The remaining steps
+        ($d = 16,\dots,1$) are a correct 32-lane reduction of the doubled
+        values. The result is twice the sum over 32 lanes, instead of the sum
+        over the 64 threads the algorithm intended.
+  \item \textbf{A ``warp'' is really two wavefronts.} Code that assigns one
+        warp per matrix row (a common pattern in Hypre's SpMV, SpGEMM and
+        interpolation kernels) assigns 64 threads to a row. On wave32
+        hardware these are two independent wavefronts. Lanes 32--63 cannot be
+        reached by shuffles from lanes 0--31, so partial results of half the
+        threads are lost or duplicated.
+  \item \textbf{Indices are wrong.} \texttt{tid \& 63} and \texttt{tid >{}> 6}
+        produce lane and warp ids that do not match the hardware grouping,
+        so per-warp scratch space, counts and offsets are computed for the
+        wrong groups.
+  \item \textbf{Ballots and masks.} Masks built for 64 lanes and then counted
+        or tested give wrong counts when only 32 bits are populated.
+\end{enumerate}
+
+None of these produce a compile error or a runtime fault; they produce
+\emph{wrong numbers}. Depending on which kernel is hit, the visible effect is
+(a) an AMG hierarchy or V-cycle that does not reduce the error (Hypre then
+reports error 1), (b) NaNs, or (c) an iteration that never terminates because
+its stopping test is fed wrong values --- matching every symptom we observed.
+
+\subsection{Why compiling Hypre in wave64 did not work}
+
+RDNA3 can execute wave64, so the first idea was to keep Hypre's assumption
+and compile its device code with \texttt{-mwavefrontsize64}. Hypre's own test
+driver then crashed on the GPU:
+
+\begin{lstlisting}[style=shell]
+terminate called after throwing an instance of 'thrust::...::system_error'
+  what():  trivial_device_copy D->H failed: hipErrorIllegalAddress:
+           an illegal memory access was encountered
+\end{lstlisting}
+
+Hypre compiles header-only rocThrust/rocPRIM code into its own kernels. These
+libraries select their tuning (and their own notion of warp size) per target
+architecture, and for \texttt{gfx11} they assume wave32. Forcing wave64 on
+the translation units that include them is not a configuration they support.
+We did not investigate this further; the wave32 patch
+(Section~\ref{sec:fix1}) is the supported direction for this GPU.
+
+\subsection{Unified memory, XNACK and page migration}
+\label{sec:hw-memory}
+
+The second problem is about \emph{where data lives}.
+
+\paragraph{Discrete GPU memory.} The W7900 is a discrete GPU with its own
+48\,GB of GDDR6 ($\sim$864\,GB/s). The host CPU has its own DDR5. The two
+memories are connected through PCIe~4.0~$\times$16, $\sim$32\,GB/s per
+direction --- about 25$\times$ less than VRAM bandwidth, with microsecond
+latency per transaction.
+
+\paragraph{Explicit device memory.} \texttt{hipMalloc} allocates in VRAM.
+Kernels read it at full bandwidth. Data must be copied explicitly
+(\texttt{hipMemcpy}).
+
+\paragraph{Managed (unified) memory.} \texttt{hipMallocManaged} returns one
+pointer valid on both host and device. For this to perform well, the runtime
+must move pages to the processor that touches them. On AMD GPUs, that relies
+on \textbf{XNACK}: the GPU's ability to take a page fault, suspend the
+faulting wavefront, let the driver migrate (or map) the page, and then
+\emph{replay} the memory access. ``XNACK'' is the negative acknowledgement
+that triggers the retry.
+
+\paragraph{XNACK on this GPU.} \texttt{rocminfo} reports
+\texttt{XNACK enabled: NO} and \texttt{Coherent Host Access: FALSE}. XNACK
+replay is a feature of the CDNA data-centre parts (e.g.\ MI200/MI300, enabled
+with \texttt{HSA\_XNACK=1}); RDNA consumer/workstation GPUs do not provide it
+for compute. Without XNACK the GPU cannot fault-and-migrate, so the runtime
+has to keep managed allocations in a place both sides can always access ---
+in practice host memory mapped to the GPU --- and every GPU access to it goes
+over PCIe.
+
+\paragraph{Consequence for Hypre.} With \texttt{--enable-unified-memory},
+Hypre allocates its device data (\texttt{HYPRE\_MEMORY\_DEVICE}) as managed
+memory. On this GPU, BoomerAMG's kernels therefore read and write matrices
+and vectors across PCIe instead of from VRAM. The measured effect
+(Section~\ref{sec:fix2}) is a 16$\times$ slower setup and a 43$\times$
+slower solve on a $10^6$-unknown problem, consistent with a bandwidth drop of
+this order. We infer the mechanism from the timings and the reported XNACK
+status; we did not profile memory traffic.
+
+OPM does not need unified memory: \texttt{HyprePreconditioner} allocates its
+own device buffers with \texttt{HYPRE\_MEMORY\_DEVICE} and copies data
+explicitly.
+
+\subsection{Why problem size matters on this GPU}
+
+Sparse iterative solvers are memory-bandwidth bound. The GPU has about an
+order of magnitude more bandwidth than the host, but it only uses it when
+there are enough rows to keep 96 CUs busy. Each kernel launch also costs a few
+microseconds, and an AMG V-cycle launches many small kernels on the coarse
+levels. For small matrices, launch latency dominates. Double precision peak
+(1/32 of FP32 on RDNA3) is not the limiting factor for these bandwidth-bound
+kernels. This explains why the GPU wins on Norne but loses on SECTOR01\_MSW1
+(Section~\ref{sec:results}).
+
+% ===================================================================
+\section{Symptoms}
+\label{sec:symptoms}
+% ===================================================================
+
+With the original Hypre (\texttt{/opt/hypre}), the first Norne batch
+(\texttt{results/1107211914\_NORNE\_ATW2013}) gave:
+
+\begin{itemize}
+  \item GPU + ILU0 well solver ($\times$3, $\times$10, $\times$20): abort
+        (exit 134) during the first time step:
+\begin{lstlisting}[style=shell]
+Problem: Runtime error encountered (Hypre error in expression:
+  HYPRE_BoomerAMGSolve(solver_, parcsr_A, par_b, par_x)
+Error code: 1
+Location: .../opm/simulators/linalg/HyprePreconditioner.hpp:284 in function apply)
+\end{lstlisting}
+  \item GPU + UMFPACK well solver: completed time step~1, then made no
+        progress for 42\,min at 100\,\% CPU and 1\,\% GPU use; killed
+        (exit 143). \texttt{gdb} could not attach (\texttt{ptrace\_scope=1}).
+  \item CPU: all four configurations completed (1200 Newton, 7414--7419
+        linear iterations).
+\end{itemize}
+
+% ===================================================================
+\section{Isolating the Cause}
+\label{sec:isolation}
+% ===================================================================
+
+\subsection{BoomerAMG option variants (SPE1, GPU)}
+
+\begin{table}[h]
+\centering
+\caption{GPU \texttt{system\_cpr} + Hypre on SPE1CASE1 with the original Hypre, varying one BoomerAMG option.}
+\label{tab:variants}
+\begin{tabular}{ll}
+\toprule
+\textbf{Variant} & \textbf{Result} \\
+\midrule
+OPM GPU defaults (relax 16, PMIS, interp 6) & abort, error 1 \\
+\texttt{relax\_type 18} ($\ell_1$-Jacobi)   & abort, error 1 \\
+\texttt{relax\_type 7} (Jacobi)             & abort, error 1 \\
+\texttt{interp\_type 3} (direct)            & hang ($>$120\,s) \\
+\texttt{max\_levels 2} (one coarsening)     & hang ($>$120\,s) \\
+\texttt{use\_gpu false} (Hypre on host)     & \textbf{OK}: 292 Newton, 1026 linear \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Even the smallest hierarchy fails, so the fault is in basic GPU kernels, not
+in a specific AMG algorithm.
+
+\subsection{Without \texttt{system\_cpr} (SPE1)}
+
+\begin{table}[h]
+\centering
+\caption{Plain CPR (no \texttt{system\_cpr}), \texttt{--matrix-add-well-contributions=true}, original Hypre.}
+\label{tab:nosys}
+\begin{tabular}{llll}
+\toprule
+\textbf{Run} & \textbf{Reservoir matrix} & \textbf{Hypre backend} & \textbf{Result} \\
+\midrule
+built-in \texttt{cpr\_trueimpes}       & GPU & GPU (auto)  & abort, error 1 \\
+JSON CPR, same settings                & GPU & GPU         & abort, error 1 \\
+JSON CPR, same settings                & \textbf{CPU} & \textbf{GPU} & abort, error 1 \\
+JSON CPR, host Hypre                   & GPU & host        & OK: 307 / 885 \\
+JSON CPR, host Hypre                   & CPU & host        & OK: 306 / 873 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The third row is decisive: no OPM GPU code is involved, only Hypre's own GPU
+backend, and it still fails.
+
+\subsection{Hypre's own test driver, no OPM}
+
+\texttt{src/test/ij}, AMG-preconditioned CG on a $50^3$ 7-point Laplacian
+(\texttt{-solver 1 -rlx 18 -coarsen 8 -interptype 6 -Pmx 4}):
+
+\begin{table}[h]
+\centering
+\caption{Hypre \texttt{ij} with the original \texttt{/opt/hypre} build.}
+\label{tab:ij-before}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Mode} & \textbf{Iterations} & \textbf{Final relative residual} \\
+\midrule
+host (\texttt{-exec\_host -memory\_host})       & 11 & $8.5\times10^{-9}$ \\
+GPU (\texttt{-exec\_device -memory\_device})    & 1  & $\mathbf{1.0}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A relative residual of exactly 1.0 after one iteration means the
+preconditioned CG made no progress at all: the Hypre GPU build is broken
+independently of OPM.
+
+% ===================================================================
+\section{Fix 1: Wave32 Hypre Build}
+\label{sec:fix1}
+% ===================================================================
+
+\subsection{Patch}
+
+Applied to a copy of the source tree, \texttt{\textasciitilde/hypre-w32}, in
+\texttt{src/utilities/device\_utils.h} and the generated
+\texttt{src/utilities/\_hypre\_utilities.hpp}:
+
+\begin{lstlisting}[style=cpp, caption={Wave32 patch. HIP's \texttt{\_\_shfl\_*\_sync} require a 64-bit mask even in wave32, hence \texttt{ULL}.}]
+#elif defined(HYPRE_USING_HIP) && defined(HYPRE_HIP_WAVE32)
+/* RDNA GPUs (gfx10xx/gfx11xx/gfx12xx) execute in wave32 by default */
+#define HYPRE_WARP_SIZE       32
+#define HYPRE_WARP_BITSHIFT   5
+#define HYPRE_WARP_FULL_MASK  0xFFFFFFFFULL
+#elif defined(HYPRE_USING_HIP)
+#define HYPRE_WARP_SIZE       64
+...
+\end{lstlisting}
+
+\texttt{HYPRE\_HIP\_WAVE32} is appended to \texttt{HYPRE\_config.h} after
+\texttt{configure}, so host code, device code and any user of the installed
+headers agree on the value. Hypre's lower-level reduction helpers already use
+the runtime built-in \texttt{warpSize}, which is 32 on this GPU.
+
+\subsection{Build notes}
+
+The build script is a copy of the original one, with three changes:
+\begin{lstlisting}[style=shell]
+original : ~/hypre/build-hypre-hip.sh
+wave32   : ~/hypre-w32/build-hypre-hip-w32.sh
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{HIPCXXFLAGS="-std=c++17"} (rocPRIM requires C++17; without it
+        the device flags fall back to \texttt{-std=c++14}).
+  \item \texttt{-fopenmp=libomp} appended to \texttt{HYPRE\_HIP\_LIBS} in
+        \texttt{config/Makefile.config}. \texttt{configure} omits it, and
+        \texttt{libHYPRE.so} then fails to link (\texttt{undefined symbol:
+        omp\_get\_max\_threads}). The \texttt{/opt/hypre} build had this line
+        edited by hand.
+  \item \texttt{\#define HYPRE\_HIP\_WAVE32 1} appended to
+        \texttt{HYPRE\_config.h}.
+\end{itemize}
+
+Installed to \texttt{\textasciitilde/Dev/opm-syssolver/install/hypre-w32}.
+
+\subsection{Verification}
+
+\begin{table}[h]
+\centering
+\caption{\texttt{ij} on the GPU with the wave32 build (all converge; before the fix: 1 iteration, residual 1.0).}
+\label{tab:ij-w32}
+\begin{tabular}{lrr}
+\toprule
+\textbf{\texttt{ij} variant} & \textbf{Iterations} & \textbf{Final residual} \\
+\midrule
+AMG alone (\texttt{-solver 0})                         & 24 & $8.3\times10^{-9}$ \\
+AMG-PCG, Chebyshev (\texttt{-rlx 16}, OPM GPU default) & 7  & $7.6\times10^{-10}$ \\
+AMG-PCG, Jacobi, direct interp.                        & 19 & $7.6\times10^{-9}$ \\
+AMG-PCG, $100^3$                                       & 17 & $6.2\times10^{-9}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{SPE1CASE1 with the wave32 build. All previously failed with the original build.}
+\label{tab:spe1-w32}
+\begin{tabular}{lrrl}
+\toprule
+\textbf{Run} & \textbf{Newton} & \textbf{Linear} & \textbf{Reference} \\
+\midrule
+built-in \texttt{cpr\_trueimpes}, GPU            & 328 & 493  & --- \\
+JSON CPR + Hypre, GPU                            & 310 & 860  & CPU: 306 / 873 \\
+\texttt{system\_cpr} GPU, UMFPACK well solver    & 293 & 1027 & CPU: 298 / 1045 \\
+\texttt{system\_cpr} GPU, ILU0 $\times$3         & 295 & 1034 & \\
+\texttt{system\_cpr} GPU, ILU0 $\times$10        & 294 & 1012 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Using the fixed library without rebuilding OPM}
+
+\texttt{flow\_blackoil} is linked with \texttt{RUNPATH} (not \texttt{RPATH}),
+so \texttt{LD\_LIBRARY\_PATH} takes precedence. The ABI is unchanged (same
+version, only an internal macro differs), and OPM does not use Hypre's
+warp-size internals. \texttt{benchmark/hypre/run.sh} sets
+\texttt{LD\_LIBRARY\_PATH} from \texttt{HYPRE\_LIB} and records the resolved
+\texttt{libHYPRE} in every log.
+
+% ===================================================================
+\section{Fix 2: Build Without Unified Memory}
+\label{sec:fix2}
+% ===================================================================
+
+With the wave32 build, Norne on GPU converged but took 26\,min per run, versus
+5\,min on CPU. The performance summary showed 983\,s of the 1419\,s linear
+solve time spent in linear setup (634\,ms per linearization, versus 36\,ms on
+CPU). Hypre's own driver confirmed that the GPU was slower than the host even
+on a large problem, which pointed to the memory configuration
+(Section~\ref{sec:hw-memory}).
+
+The build was repeated without the \texttt{--enable-unified-memory}
+option:
+\begin{lstlisting}[style=shell]
+script : ~/hypre-w32/build-hypre-hip-w32-nounified.sh
+prefix : ~/Dev/opm-syssolver/install/hypre-w32-nounified
+\end{lstlisting}
+
+\begin{table}[h]
+\centering
+\caption{\texttt{ij}, AMG-PCG, Chebyshev, PMIS, $100^3$ Laplacian ($10^6$ unknowns).}
+\label{tab:ij-um}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Build / mode} & \textbf{Setup} & \textbf{Solve} & \textbf{Iterations} \\
+\midrule
+host                                 & 1.36\,s & 1.02\,s  & 9  \\
+GPU, unified memory                  & 8.1\,s  & 2.7\,s   & 11 \\
+\textbf{GPU, no unified memory}      & \textbf{0.51\,s} & \textbf{0.062\,s} & 11 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Setup is 16$\times$ and solve 43$\times$ faster. The host numbers use
+\texttt{ij}'s default OpenMP thread count, so they are a reference, not a
+single-core comparison.
+
+% ===================================================================
+\section{Simulation Results}
+\label{sec:results}
+% ===================================================================
+
+All runs exited with code 0 unless stated. ``Linear solve'' includes setup.
+
+\subsection{Norne (44\,431 cells, standard wells)}
+
+\begin{table}[h]
+\centering
+\caption{Norne, all configurations and Hypre builds. Wall = \texttt{time real}.}
+\label{tab:norne}
+\small
+\begin{tabular}{llrrrrr}
+\toprule
+\textbf{Hypre build} & \textbf{Config} & \textbf{Newton} & \textbf{Linear} & \textbf{Lin.\ solve} & \textbf{Lin.\ setup} & \textbf{Wall} \\
+\midrule
+\multicolumn{7}{l}{\emph{CPU, original \texttt{/opt/hypre}} (\texttt{1107211914})} \\
+& ILU0 $\times$3   & 1200 & 7419 & 168.3\,s & 56.7\,s & 5m04s \\
+& ILU0 $\times$10  & 1200 & 7419 & 166.5\,s & 55.8\,s & 5m02s \\
+& ILU0 $\times$20  & 1200 & 7419 & 166.2\,s & 55.9\,s & 5m02s \\
+& UMFPACK          & 1200 & 7414 & 167.7\,s & 56.3\,s & 5m03s \\
+\midrule
+\multicolumn{7}{l}{\emph{CPU, \texttt{hypre-w32-nounified}} (\texttt{1108232927})} \\
+& ILU0 $\times$3   & 1200 & 7419 & 168.5\,s & 56.5\,s & 5m02s \\
+& ILU0 $\times$10  & 1200 & 7419 & 168.2\,s & 56.4\,s & 5m05s \\
+& ILU0 $\times$20  & 1200 & 7419 & 167.7\,s & 56.3\,s & 5m02s \\
+& UMFPACK          & 1200 & 7414 & 167.4\,s & 56.0\,s & 5m03s \\
+\midrule
+\multicolumn{7}{l}{\emph{GPU, original \texttt{/opt/hypre}} (\texttt{1107211914})} \\
+& ILU0 $\times$3/10/20 & \multicolumn{5}{l}{abort, error 1, first time step} \\
+& UMFPACK              & \multicolumn{5}{l}{hang in time step 2, killed after 43\,min} \\
+\midrule
+\multicolumn{7}{l}{\emph{GPU, \texttt{hypre-w32} (unified memory)} (\texttt{1108174814})} \\
+& ILU0 $\times$3   & 1209 & 7492 & 1430.2\,s & 992.1\,s  & 26m06s \\
+& ILU0 $\times$10  & 1209 & 7485 & 1437.7\,s & 1001.2\,s & 26m14s \\
+& ILU0 $\times$20  & 1196 & 7360 & 1426.0\,s & 996.2\,s  & 26m01s \\
+& UMFPACK          & 1202 & 7425 & 1418.8\,s & 983.3\,s  & 25m54s \\
+\midrule
+\multicolumn{7}{l}{\emph{GPU, \texttt{hypre-w32-nounified}} (\texttt{1108211508})} \\
+& ILU0 $\times$3   & 1201 & 7385 & 135.4\,s & 69.1\,s & 4m36s \\
+& ILU0 $\times$10  & 1200 & 7453 & 136.1\,s & 68.9\,s & 4m39s \\
+& ILU0 $\times$20  & 1208 & 7480 & 137.2\,s & 69.8\,s & 4m37s \\
+& UMFPACK          & 1186 & 7291 & 134.8\,s & 68.6\,s & 4m34s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Norne, cost per call (UMFPACK configuration). Setup per linearization;
+apply = (linear solve $-$ setup) / linear iterations.}
+\label{tab:norne-percall}
+\small
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Run} & \textbf{Setup/lin.} & \textbf{Apply/it.} & \textbf{Linear solve} \\
+\midrule
+CPU, Hypre host                           & 36\,ms  & 15.0\,ms & 167.4\,s \\
+GPU, Hypre unified memory                 & 634\,ms & 58.6\,ms & 1418.8\,s \\
+\textbf{GPU, Hypre no unified memory}     & \textbf{45\,ms} & \textbf{9.1\,ms} & \textbf{134.8\,s} \\
+GPU, no Hypre (ILU0 coarse)$^\dagger$     & 9\,ms   & 15.2\,ms & 325.2\,s \\
+\bottomrule
+\multicolumn{4}{l}{\footnotesize $^\dagger$ \texttt{pr/validation/out\_base/norne\_gpu}: BiCGStab and an ILU0 coarse solver,} \\
+\multicolumn{4}{l}{\footnotesize \phantom{$^\dagger$} 19\,885 linear iterations; a reference for the cost of the non-Hypre parts.} \\
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Norne, time breakdown (UMFPACK), CPU vs.\ GPU with the same \texttt{libHYPRE}.}
+\label{tab:norne-breakdown}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Phase} & \textbf{CPU} & \textbf{GPU} & \textbf{GPU speed-up} \\
+\midrule
+Linear setup        & 56.0\,s  & 68.6\,s  & 0.82$\times$ \\
+Linear apply        & 111.4\,s & 66.2\,s  & 1.68$\times$ \\
+Linear solve total  & 167.4\,s & 134.8\,s & \textbf{1.24$\times$} \\
+Assembly            & 53.5\,s  & 56.2\,s  & --- \\
+Props/update        & 30.0\,s  & 29.0\,s  & --- \\
+Pre/post step       & 48.1\,s  & 48.9\,s  & --- \\
+Simulation time     & 300.9\,s & 271.4\,s & 1.11$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Observations.}
+\begin{itemize}
+  \item CPU results are identical with the original and the patched library:
+        the patch only affects device code.
+  \item GPU and CPU iteration counts agree within 1--2\,\%: the wave32 build
+        is numerically correct.
+  \item The GPU wins in preconditioner application ($1.68\times$), loses in
+        AMG setup ($0.82\times$). Setup is half of the GPU linear solve time.
+  \item Non-linear-solver phases (assembly, property update, pre/post step)
+        run on the CPU in both cases and are now about half of the total, so
+        the end-to-end gain is 11\,\%.
+\end{itemize}
+
+\subsection{SECTOR01\_MSW1 (14\,054 cells, multisegment wells)}
+
+All 8 configurations with \texttt{hypre-w32-nounified}
+(\texttt{results/1108215941\_SECTOR01\_MSW1}).
+
+\begin{table}[h]
+\centering
+\caption{SECTOR01\_MSW1. Well-solver variants are identical within each backend.}
+\label{tab:msw1}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Config} & \textbf{Steps} & \textbf{Newton} & \textbf{Linear (wasted)} & \textbf{Lin.\ solve} & \textbf{Setup} & \textbf{Wall} \\
+\midrule
+CPU, ILU0 $\times$3/10/20 & 74 & 375 & 2060 (0)   & 12.7--12.8\,s & 5.1\,s  & $\sim$20\,s \\
+CPU, UMFPACK              & 74 & 375 & 2060 (0)   & 12.95\,s      & 5.2\,s  & 19.8\,s \\
+GPU, ILU0 $\times$3/10/20 & 80 & 435 & 2379 (184) & 35.6\,s       & 19.7\,s & $\sim$43\,s \\
+GPU, UMFPACK              & 80 & 435 & 2379 (184) & 35.98\,s      & 19.8\,s & 43.8\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{GPU is 2.8$\times$ slower.} Per call: setup 38\,ms (GPU) vs.\
+        11\,ms (CPU), apply 6.7\,ms vs.\ 3.7\,ms. At 14k cells the GPU is
+        latency bound.
+  \item \textbf{One Newton failure on GPU.} Around day 751 (report step 24)
+        the GPU run reached the 20-Newton-iteration limit; the step was cut
+        to 5.61 and then 3.76 days. During the cut, the multisegment well
+        model's own inner UMFPACK solve hit a singular matrix for well A1H
+        (\texttt{MSWellHelpers.cpp:177}) --- a consequence of the bad Newton
+        state, not its cause. CPU and GPU differ from the first time step
+        (e.g.\ 29 vs.\ 14 linear iterations), because GPU BoomerAMG gives
+        slightly different corrections; with \texttt{tol = 0.005} the two
+        runs take different nonlinear paths. Not investigated further.
+\end{itemize}
+
+\subsection{Why the well solver makes no difference}
+
+On both decks, ILU0 with 3, 10 or 20 iterations and UMFPACK give the same
+results (exactly the same iteration counts for the ILU0 variants):
+
+\begin{itemize}
+  \item \textbf{Norne} has standard wells only. The well matrix $D$ is
+        block-diagonal (one small block per well), and ILU0 of a
+        block-diagonal matrix is an exact factorization.
+  \item \textbf{SECTOR01\_MSW1} has multisegment wells with a single branch
+        (all 43 segments in \texttt{WELSEGS} are on branch 1). Each well
+        matrix is block-tridiagonal; Gaussian elimination of a tridiagonal
+        matrix creates no fill-in, so ILU0 is again an exact LU.
+\end{itemize}
+
+In both cases one ILU0 iteration solves the well system exactly. The well
+solvers can only be compared on decks with multi-branch (lateral) wells.
+
+% ===================================================================
+\section{Relation to the June 2026 Investigation}
+\label{sec:june}
+% ===================================================================
+
+\texttt{gpu\_hypre\_amg\_investigation.tex} (12--15 June 2026) reported, on
+the same machine and Hypre version:
+
+\begin{itemize}
+  \item a hang in \texttt{hypre\_LINPACKcgtql1}, inside the Chebyshev
+        eigenvalue estimate (\texttt{hypre\_ParCSRMaxEigEstimateCGDevice}),
+        attributed to a degenerate matrix;
+  \item Jacobi and $\ell_1$-Jacobi (\texttt{relax\_type 7/18}) amplifying
+        the error by $10^7$--$10^9$ per V-cycle, concluded to be ``broken on
+        GPU'';
+  \item inconsistent behaviour of \texttt{HYPRE\_BoomerAMGSetChebyEigEst}
+        (even the value~1 broke the smoother);
+  \item outer GMRES rates of 0.79--0.97 on GPU vs.\ $\sim$0.5 on CPU,
+        attributed to the reservoir smoother.
+\end{itemize}
+
+All of these fit the warp-size bug described here. The eigenvalue estimate
+uses device dot products and SpMVs, whose warp reductions are wrong with a
+64-lane assumption; wrong spectral bounds also explain a Chebyshev smoother
+that only works by accident. The June conclusions about smoother choice,
+\texttt{SetChebyEigEst} and GPU preconditioner weakness should be re-examined
+with the wave32 build before being relied on. The NaN guards added in June
+remain useful as robustness measures.
+
+% ===================================================================
+\section{Proposed Next Steps}
+\label{sec:next}
+% ===================================================================
+
+\begin{enumerate}
+  \item \textbf{Reuse the AMG setup across linearizations.} Setup is now half
+        of the GPU linear solve time (45\,ms per linearization). AMGX in OPM
+        has \texttt{setup\_frequency}; check whether
+        \texttt{HyprePreconditioner} can keep the hierarchy and only refresh
+        values (or re-setup every $N$ linearizations), as the CPU AMG does
+        with \texttt{CprReuseSetup}/\texttt{CprReuseInterval}.
+  \item \textbf{Report the bug to Hypre.} Hypre~2.32.0 assumes 64 lanes on
+        every HIP target and is broken on all RDNA GPUs. Propose selecting
+        the warp size per target (e.g.\ from \texttt{\_\_AMDGCN\_WAVEFRONT\_SIZE}
+        at build time, or a configure option), with the 64-bit mask fix.
+        Check first whether a newer Hypre release already handles this.
+  \item \textbf{Document the build requirements for OPM on RDNA.} Do not use
+        \texttt{--enable-unified-memory} on GPUs without XNACK; add the
+        OpenMP link flag; use the wave32 patch. Consider rebuilding OPM
+        against \texttt{install/hypre-w32-nounified} instead of relying on
+        \texttt{LD\_LIBRARY\_PATH}.
+  \item \textbf{Re-examine the June conclusions} (Section~\ref{sec:june}):
+        repeat the smoother and \texttt{SetChebyEigEst} tests with the wave32
+        build; keep OPM's CPU/GPU Hypre defaults under review, since the
+        original reasons for some GPU choices may have been this bug.
+  \item \textbf{Compare well solvers on a suitable deck.} Use a deck with
+        multi-branch multisegment wells, where ILU0 is not exact, so that
+        UMFPACK and ILU0 $\times$3/10/20 actually differ.
+  \item \textbf{Investigate the SECTOR01\_MSW1 GPU Newton failure.} Rerun the
+        GPU configuration with a tighter linear tolerance (e.g.\
+        \texttt{tol = 1e-3}) or a higher Newton limit and check whether the
+        time-step cuts disappear.
+  \item \textbf{Scale up.} The GPU only pays off above a certain problem
+        size. Benchmark larger decks (e.g.\ refined Norne or other
+        field-scale models) to find the cross-over point.
+  \item \textbf{Profile the remaining GPU setup cost.} Split the 45\,ms per
+        linearization into pressure-matrix extraction, host-to-device
+        transfers, DILU factorization and BoomerAMG setup (e.g.\ with
+        \texttt{rocprofv3} and the hipEvent timers from
+        \texttt{archive/gpu\_system\_0.15}).
+  \item \textbf{Commit the Stage~0 change} so that benchmark logs record a
+        clean opm-simulators commit instead of \texttt{80b40b231-dirty}.
+\end{enumerate}
+
+% ===================================================================
+\section{Reproduction}
+\label{sec:repro}
+% ===================================================================
+
+\subsection{Hypre builds}
+
+\begin{lstlisting}[style=shell]
+# wave32, unified memory (correct but slow on this GPU)
+~/hypre-w32/build-hypre-hip-w32.sh          # -> install/hypre-w32
+# wave32, no unified memory (recommended)
+~/hypre-w32/build-hypre-hip-w32-nounified.sh
+cd ~/hypre-w32/src && make -j16 && make install
+                                            # -> install/hypre-w32-nounified
+\end{lstlisting}
+
+\subsection{Hypre self-test}
+
+\begin{lstlisting}[style=shell]
+cd ~/hypre-w32/src/test && make ij
+export LD_LIBRARY_PATH=~/Dev/opm-syssolver/install/hypre-w32-nounified/lib
+./ij -solver 1 -rlx 16 -coarsen 8 -interptype 6 -n 100 100 100 \
+     -exec_device -memory_device
+\end{lstlisting}
+
+\subsection{Benchmarks}
+
+\begin{lstlisting}[style=shell]
+cd ~/Dev/opm-syssolver/benchmark/hypre
+./run.sh                                     # SECTOR01_MSW1, all 8 configs
+DECK=~/Dev/opm-tests/norne/NORNE_ATW2013.DATA ./run.sh gpu
+HYPRE_LIB= ./run.sh gpu                      # original /opt/hypre (fails)
+\end{lstlisting}
+
+\subsection{File locations}
+
+\begin{longtable}{p{0.47\textwidth}p{0.47\textwidth}}
+\toprule
+\textbf{Path} & \textbf{Content} \\
+\midrule
+\endhead
+\texttt{benchmark/hypre/*.json} & 8 solver configurations \\
+\texttt{benchmark/hypre/run.sh} & benchmark driver \\
+\texttt{benchmark/hypre/results/1107211914\_NORNE\_ATW2013} & Norne, original Hypre (CPU OK, GPU fail) \\
+\texttt{benchmark/hypre/results/1108174814\_NORNE\_ATW2013} & Norne GPU, wave32 + unified memory \\
+\texttt{benchmark/hypre/results/1108211508\_NORNE\_ATW2013} & Norne GPU, wave32, no unified memory \\
+\texttt{benchmark/hypre/results/1108232927\_NORNE\_ATW2013} & Norne CPU, wave32, no unified memory \\
+\texttt{benchmark/hypre/results/1108215941\_SECTOR01\_MSW1} & SECTOR01\_MSW1, all 8 configurations \\
+\texttt{\textasciitilde/hypre} & original Hypre source (\texttt{/opt/hypre}) \\
+\texttt{\textasciitilde/hypre-w32} & patched source and build scripts \\
+\texttt{install/hypre-w32} & wave32 build, unified memory \\
+\texttt{install/hypre-w32-nounified} & wave32 build, no unified memory (recommended) \\
+\bottomrule
+\end{longtable}
+
+\end{document}

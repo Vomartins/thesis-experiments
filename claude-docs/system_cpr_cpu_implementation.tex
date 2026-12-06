@@ -1,0 +1,820 @@
+% system_cpr_cpu_implementation.tex
+% Describes the system_cpr preconditioner for the coupled reservoir-well
+% system and its CPU implementation in OPM Flow, checked against upstream
+% opm-simulators at 53c7ceab9 (2026-10-24).
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tocloft}
+\usepackage{titlesec}
+\usepackage{mdframed}
+
+% Allow line breaks after underscores in identifiers and paths.
+\let\oldunderscore\_
+\renewcommand{\_}{\oldunderscore\allowbreak}
+\emergencystretch=3em
+\sloppy
+
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+  morekeywords={constexpr,nullptr,override,requires,template,typename,using,auto},
+}
+\lstdefinestyle{json}{
+  basicstyle=\ttfamily\small,
+  frame=single,
+  framesep=4pt,
+  breaklines=true,
+  showstringspaces=false,
+  captionpos=b,
+}
+\lstset{style=cpp}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+}
+
+\newmdenv[
+  linecolor=blue!50!black,
+  linewidth=1pt,
+  backgroundcolor=blue!3,
+  roundcorner=4pt,
+]{notebox}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+% -------------------------------------------------------------------
+\title{The \texttt{system\_cpr} Preconditioner\\
+       and its CPU Implementation in OPM Flow}
+\author{OPM System Solver --- \texttt{opm-syssolver}}
+\date{November 2026}
+% -------------------------------------------------------------------
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+OPM Flow normally solves the linearised reservoir--well system with the
+wells eliminated: the Krylov solver works on the reservoir unknowns only,
+and the operator applies the well contributions as a Schur complement.
+The \texttt{system\_cpr} preconditioner instead works on the full coupled
+system, with the reservoir and well unknowns both present.  Each
+application combines a CPR pressure solve on the reservoir block, a
+reservoir smoother, and two solves with the well block, each step done by
+its own configurable sub-solver.  This document describes the algorithm,
+the CPRW variant (\texttt{system\_cprw}) whose pressure stage includes one
+unknown per well, and the CPU implementation in
+\texttt{opm/simulators/linalg/system/}: data types, assembly of the well
+blocks, the solver class, the factory, the configuration and its
+validation, parallel runs, and tests.  Everything here was checked against
+upstream \texttt{opm-simulators} at commit \texttt{53c7ceab9}
+(24~October~2026), which contains PR~\#7111 (the system solver) and
+PR~\#7278 (the CPRW pressure stage).
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{The Coupled System}
+\label{sec:system}
+% ===================================================================
+
+\subsection{Unknowns and blocks}
+
+For a black-oil model with three conservation equations, each Newton
+iteration of OPM Flow produces a linear system in the reservoir unknowns
+$x_r$ (three per cell) and the well unknowns $x_w$ (four per well block):
+\begin{equation}
+\label{eq:system}
+S\,x =
+\begin{bmatrix} A & C \\ B & D \end{bmatrix}
+\begin{bmatrix} x_r \\ x_w \end{bmatrix}
+=
+\begin{bmatrix} r_r \\ r_w \end{bmatrix}.
+\end{equation}
+The blocks and their storage in \code{system/SystemTypes.hpp} are:
+
+\begin{center}
+\small
+\begin{tabular}{llll}
+\toprule
+\textbf{Block} & \textbf{Meaning} & \textbf{Block size} & \textbf{Type} \\
+\midrule
+$A$ & reservoir--reservoir (cells $\times$ cells) & $3\times3$ & \code{RRMatrix} \\
+$C$ & reservoir rows, well columns & $3\times4$ & \code{RWMatrix} \\
+$B$ & well rows, reservoir columns & $4\times3$ & \code{WRMatrix} \\
+$D$ & well--well & $4\times4$ & \code{WWMatrix} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+All four are \code{Dune::BCRSMatrix} with fixed-size blocks; $A$ uses
+\code{Opm::MatrixBlock}, the others \code{Dune::FieldMatrix}.  The sizes
+are compile-time constants, \code{numResDofs = 3} and
+\code{numWellDofs = 4}, so only three-equation black-oil models are
+supported (Section~\ref{sec:limits}).
+
+A \emph{well block} is one block row of $D$: one per standard well and
+one per segment of a multisegment well.  The four well unknowns are the
+total rate, two fractions and a pressure-like variable: the bottom-hole
+pressure for a standard well, the segment pressure for a segment.  The
+pressure-like variable is the last one, index~3
+(\code{WellDofLayout::pressureVariableIndex}).
+
+\subsection{Where the blocks come from}
+
+The reservoir block $A$ is the Jacobian that Flow assembles anyway.  The
+system solver requires \code{--matrix-add-well-contributions=false}, so
+$A$ does not include the well terms.
+
+Each well $j$ owns small local matrices $B_j$, $C_j$, $D_j$, whose
+reservoir index is the local perforation number.
+\code{BlackoilWellModel::addBCDMatrix} collects them for all local wells,
+together with the cell index of each perforation:
+\begin{itemize}
+  \item a standard well contributes a $1\times1$-block $D_j$, a
+        $1\times n_{\text{perf}}$-block $B_j$, and $C_j$, which is the
+        transpose of the well's internal $C$ (stored there as well rows);
+  \item a multisegment well contributes its segment matrix $D_j$
+        ($n_{\text{seg}}\times n_{\text{seg}}$ blocks) and its $B_j$, $C_j$,
+        transposed in the same way.
+\end{itemize}
+\code{WellMatrixMerger} then builds the global $B$, $C$, $D$
+(Section~\ref{sec:merger}).  $D$ is block diagonal by well, since no
+well couples to another well directly.
+
+\subsection{The right-hand side}
+
+With \code{--matrix-add-well-contributions=false}, the well model already
+folds the well residual into the reservoir residual during linearisation
+(\code{WellConnectionAuxiliaryModule::linearizeSingleWell} calls
+\code{well->apply(r)}, which computes $r \leftarrow r - C D^{-1} r_w$).
+The reservoir right-hand side that the linear solver sees is therefore
+$\tilde r_r = r_r - C D^{-1} r_w$.
+
+\code{ISTLSolverSystem} uses $\tilde r_r$ and sets the well part to zero:
+\[
+S \begin{bmatrix} x_r \\ x_w \end{bmatrix}
+ = \begin{bmatrix} \tilde r_r \\ 0 \end{bmatrix}.
+\]
+Eliminating $x_w = -D^{-1}B x_r$ gives
+$(A - C D^{-1} B)\,x_r = r_r - C D^{-1} r_w$, the same reservoir equation
+as the original system~\eqref{eq:system}.  Only $x_r$ is returned to the
+simulator, and the well model recovers the well update from it afterwards
+(\code{recoverWellSolutionAndUpdateWellState}), as on the classic path.
+The $x_w$ computed inside the system solve is not used.
+
+\subsection{Classic path for comparison}
+
+The default \code{cprw} path works on $x_r$ only.  Its operator
+(\code{WellModelMatrixAdapter}) applies the Schur complement
+$A - C D^{-1} B$ matrix-free, and its CPRW pressure stage adds one
+bottom-hole-pressure unknown per well.  \code{system\_cpr} replaces this
+with a Krylov method on the full system: the operator is a plain product
+with $S$, and the preconditioner decides how the wells are treated.
+
+% ===================================================================
+\section{The Algorithm}
+\label{sec:algorithm}
+% ===================================================================
+
+\subsection{Sub-solvers}
+
+The preconditioner uses three sub-solvers, each a
+\code{Dune::FlexibleSolver} configured from its own sub-tree:
+
+\begin{center}
+\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Symbol} & \textbf{JSON sub-tree} & \textbf{Acts on} \\
+\midrule
+$M_{\text{cpr}}^{-1}$ & \code{reservoir\_solver} & $A$ (must use the \code{cpr} preconditioner) \\
+$M_{s}^{-1}$          & \code{reservoir\_smoother} & $A$ \\
+$M_{w}^{-1}$          & \code{well\_solver} & $D$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{One application}
+
+Given a defect $d = (d_r, d_w)$, \code{SystemPreconditioner::apply}
+computes $v = (v_r, v_w)$ in three stages.  The working residuals
+$(\rho_r, \rho_w)$ start at $(d_r, d_w)$ and are updated after each
+partial correction, so each stage works on what the previous ones left.
+
+\paragraph{Stage 1: pressure stage.}
+\begin{align*}
+\delta_r^{(1)} &= M_{\text{cpr}}^{-1}\,\rho_r, &
+v_r &= \delta_r^{(1)}, \\
+\rho_r &\leftarrow \rho_r - A\,\delta_r^{(1)}, &
+\rho_w &\leftarrow \rho_w - B\,\delta_r^{(1)}.
+\end{align*}
+
+\paragraph{Stage 2: well solve, then reservoir smoothing.}
+\begin{align*}
+\delta_w^{(1)} &= M_w^{-1}\,\rho_w, &
+v_w &= \delta_w^{(1)}, \\
+\rho_r &\leftarrow \rho_r - C\,\delta_w^{(1)}, &
+\rho_w &\leftarrow \rho_w - D\,\delta_w^{(1)}, \\
+\delta_r^{(2)} &= M_s^{-1}\,\rho_r, &
+v_r &\leftarrow v_r + \delta_r^{(2)}, \\
+\rho_w &\leftarrow \rho_w - B\,\delta_r^{(2)}. & &
+\end{align*}
+
+\paragraph{Stage 3: final well solve.}
+\[
+\delta_w^{(2)} = M_w^{-1}\,\rho_w, \qquad v_w \leftarrow v_w + \delta_w^{(2)}.
+\]
+
+The reservoir residual is not updated after the smoother, since no later
+stage reads it.
+
+\subsection{Interpretation}
+
+The three stages are a multiplicative (block Gauss--Seidel-like)
+composition of a reservoir pressure correction and a well-eliminated
+smoothing step.  Assume an exact well solve, $M_w^{-1} = D^{-1}$
+(UMFPACK, the default).  After the first well solve, $\rho_w = 0$ and
+\[
+\rho_r = \rho_r^{(1)} - C D^{-1} \rho_w^{(1)},
+\]
+which is the residual of the Schur-complement system
+$(A - CD^{-1}B)\,x_r = \ldots$ at the current iterate.  The smoother is
+applied to this residual, but uses the factorisation of $A$, not of the
+Schur complement.  The last well solve then gives
+$\delta_w^{(2)} = -D^{-1}B\,\delta_r^{(2)}$, so the total well correction
+is exactly the back-substitution for the reservoir correction:
+\[
+v_w = D^{-1}\bigl(\rho_w^{(1)} - B\,\delta_r^{(2)}\bigr).
+\]
+Stages~2 and~3 together are therefore one step of the Schur-complement
+system, smoothed with $A$'s smoother, with the wells eliminated exactly.
+
+The pressure stage in \code{system\_cpr} sees only $A$: the wells do not
+take part in the pressure correction itself and enter through the
+residual updates and stage~2.  \code{system\_cprw}
+(Section~\ref{sec:cprw}) adds one pressure unknown per well to stage~1.
+
+\subsection{Stationarity and the outer solver}
+
+If every sub-solver is a fixed linear operator, the preconditioner is a
+fixed linear operator, and \code{bicgstab} or \code{gmres} can be used as
+the outer solver.  This holds for the built-in configuration:
+\code{preconditioner2inverseoperator} applies a preconditioner once,
+\code{loopsolver} with \code{maxiter 1} applies it once, and UMFPACK is
+exact.
+
+A Krylov well solver (\code{bicgstab}, \code{gmres}, \code{cg},
+\code{flexgmres}) stops on a tolerance, so it does a different amount of
+work for each right-hand side and the preconditioner changes between
+applications.  \code{validateSystemCPRTree} rejects this unless the outer
+solver is \code{flexgmres}.
+
+\begin{notebox}
+\code{loopsolver} also stops early when it reaches its tolerance, and the
+validation does not check it.  A \code{loopsolver} well solver with a fixed
+number of iterations is only stationary if its tolerance cannot be
+reached, e.g.\ \code{"tol": "1e-30"}.
+\end{notebox}
+
+\subsection{CPR inside the reservoir solver}
+
+The \code{cpr} preconditioner is \code{OwningTwoLevelPreconditioner} with
+\code{PressureTransferPolicy}.  Each application does pre-smoothing,
+restriction with the CPR weights, the coarse (pressure) solve,
+prolongation, and post-smoothing (\code{TwoLevelMethodCpr::apply}).  The
+built-in configuration sets \code{pre\_smooth = post\_smooth = 0}, so the
+reservoir solver is only the pressure correction, and all smoothing comes
+from the separate reservoir smoother in stage~2.
+
+% ===================================================================
+\section{The CPRW Pressure Stage (\texttt{system\_cprw})}
+\label{sec:cprw}
+% ===================================================================
+
+\subsection{Coarse system}
+
+With \code{reservoir\_solver.preconditioner.add\_wells = true}
+(\code{--linear-solver=system\_cprw}), stage~1 is done by
+\code{SystemCprwPressureStage} instead of the reservoir CPR solver, which
+is then not built at all.  The stage contracts the full matrix $S$ to a
+scalar pressure system of dimension $N_{\text{res}} + n_{\text{wells}}$:
+\begin{gather*}
+S_p = R\,S\,P,\\
+R = \operatorname{blockdiag}\Bigl(w_0^T;\ \textstyle\sum_{b\in j} w_1[b]^T\Bigr),\qquad
+P = \operatorname{blockdiag}\bigl(e_p;\ e_q \text{ on the blocks of well } j\bigr),
+\end{gather*}
+where $w_0$ and $w_1$ are the reservoir and well weights, $p$ is the
+reservoir pressure variable and $q$ the well pressure variable.  Every
+well contributes exactly one coarse unknown, as in the classic CPRW.  The
+entries are:
+\begin{itemize}
+  \item reservoir--reservoir: $\sum_i w_0[c]_i\,A[c][c']_{ip}$, the plain
+        CPR contraction;
+  \item reservoir row $c$, well column $j$:
+        $\sum_{b\in j}\sum_i w_0[c]_i\,C[c][b]_{iq}$, summed over all
+        blocks (segments) of the well;
+  \item well row $j$, reservoir column $c$:
+        $\sum_{b\in j}\sum_i w_1[b]_i\,B[b][c]_{ip}$;
+  \item well diagonal: depends on \code{well\_coarse\_diagonal}, see below.
+\end{itemize}
+
+Summing over all blocks of a well is the Galerkin column for a
+prolongation that sets all its segment pressures to the same value.
+Taking only the top block would lose every segment but the first, which
+makes the coarse system much weaker for multisegment wells
+(\code{system/README.md}).
+
+The coarse matrix keeps $A$'s pattern for the reservoir part.  Each well
+adds one row and one column, coupled to the cells its $B$ and $C$ rows
+touch, and a diagonal entry; the well--well part is diagonal because $D$
+is block diagonal by well.  The coarse system is solved by a
+\code{FlexibleSolver} configured from
+\code{reservoir\_solver.preconditioner.coarsesolver} (AMG in the built-in
+configuration).
+
+\subsection{Options}
+
+\begin{center}
+\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}p{6.8cm}>{\raggedright\arraybackslash}p{3cm}}
+\toprule
+\textbf{Option (under \code{preconditioner.})} & \textbf{Values} & \textbf{Built-in default} \\
+\midrule
+\code{well\_weight\_type} &
+  \code{cellavg}: mean reservoir weight over all cells the well perforates,
+  on the conservation equations, 0 on the control equation (classic CPRW);
+  \code{cellblockavg}: the same mean per well block;
+  \code{quasiimpes}: $D_{bb}^{-T}e_q$, scaled to unit max norm;
+  \code{unit}: $e_q$ & \code{cellavg} \\
+\code{well\_transfer} &
+  \code{full}: restrict the well residual and prolong the well pressure correction;
+  \code{no\_prolongation}: restrict, discard the correction;
+  \code{classic}: neither, as \code{PressureBhpTransferPolicy} & \code{classic} \\
+\code{well\_coarse\_diagonal} &
+  \code{contract\_d}: contract $D$ ($\sum_{b,b'\in j}\sum_i w_1[b]_i D[b][b']_{iq}$);
+  \code{row\_sum}: minus the sum of the well row's reservoir entries;
+  \code{auto}: \code{contract\_d} for single-block wells, \code{row\_sum} otherwise
+  (classic CPRW) & \code{contract\_d} \\
+\code{well\_identity\_on\_pressure\_control} &
+  \code{true}: a well on bhp/thp control gets the coarse equation
+  $\delta p_j = 0$ (unit diagonal, no coupling, zero right-hand side),
+  as in \code{Standard\-Well\-Equations::\allowbreak extract\-CPR\-Pressure\-Matrix} & \code{true} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The well weights $w_1$ are computed in \code{ISTLSolverSystem} from the
+reservoir weights and the merged $B$ and $D$, so the preconditioner never
+sees the well model.  A degenerate \code{quasiimpes} block falls back to
+$e_q$.  A coarse well diagonal that cancels to zero (e.g.\ a well with no
+local perforations) is set to~1.
+
+With \code{well\_transfer = classic}, the restriction leaves the well rows
+of the coarse right-hand side at zero and the coarse well correction is
+discarded.  This is the same pressure system that the classic
+\code{cprw} path solves, so remaining differences between the two paths
+are only floating-point ones.
+
+\begin{notebox}
+The fallbacks used when a JSON file omits an option are not all the same
+as the built-in defaults: \code{well\_weight\_type} falls back to
+\code{cellavg}, \code{well\_transfer} to \code{classic} and
+\code{well\_coarse\_diagonal} to \code{contract\_d}, all as in the built-in
+setup, but \code{well\_identity\_on\_pressure\_control} falls back to
+\code{false}, while \code{setupSystemCPR} sets it to \code{true}.
+\end{notebox}
+
+The defaults were chosen from runs on full Norne, with standard wells and
+with every well converted to one segment per connection
+(\code{system/README.md}).  On the multisegment case the total linear
+iterations were: \code{cellavg} 2569 vs \code{cellblockavg} 2604;
+\code{classic} 2558, \code{no\_prolongation} 2569, \code{full} 2576;
+\code{contract\_d} 2569 vs \code{row\_sum} 2580.
+
+% ===================================================================
+\section{CPU Implementation}
+\label{sec:impl}
+% ===================================================================
+
+\subsection{Files}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.4cm}r>{\raggedright\arraybackslash}p{7.6cm}}
+\toprule
+\textbf{File} & \textbf{Lines} & \textbf{Content} \\
+\midrule
+\endhead
+\code{SystemTypes.hpp} & 244 & Block and vector types, \code{WellDofLayout}, \code{SystemMatrix} \\
+\code{SystemPreconditioner.hpp} & 377 & The three-stage preconditioner \\
+\code{SystemPreconditioner.cpp} & 56 & Explicit instantiations \\
+\code{SystemCprwPressureStage.hpp} & 648 & CPRW pressure stage \\
+\code{SystemPreconditioner\-Factory.hpp/.cpp} & 92 + 129 & System operators, \code{system\_cpr} registration \\
+\code{ISTLSolverSystem.hpp} & 489 & The linear solver class \\
+\code{WellMatrixMerger.hpp/.cpp} & 168 + 442 & Merging per-well blocks, structure cache \\
+\code{MultiComm.hpp} & 192 & Communicator for the coupled vector (MPI) \\
+\code{README.md} & 26 & Choice of the CPRW defaults \\
+\bottomrule
+\caption{Files in \code{opm/simulators/linalg/system/}.}
+\end{longtable}
+
+Outside this directory: \code{setupPropertyTree.cpp} (built-in
+configuration, validation), \code{ISTLSolverRuntimeOptionProxy.hpp}
+(solver selection), and \code{addBCDMatrix} in the well classes.
+
+\subsection{\texttt{SystemMatrix} and \texttt{SystemVector}}
+
+\code{SystemVector<Scalar>} is a
+\code{Dune::MultiTypeBlockVector<ResVector, WellVector>}, indexed with
+\code{v[\_0]} and \code{v[\_1]}.
+
+\code{SystemMatrix<Scalar>} is a non-owning view: four \code{const}
+pointers \code{A}, \code{C}, \code{B}, \code{D} into matrices owned by the
+solver, plus an optional \code{WellDofLayout} pointer used by the CPRW
+stage.  It provides what \code{Dune::MatrixAdapter} and
+\code{Dune::OverlappingSchwarzOperator} need (\code{mv}, \code{umv},
+\code{usmv}, \code{N()}, \code{M()}, \code{field\_type}) and sub-block
+access \code{S[\_0][\_0]} through two row-proxy structs:
+
+\begin{lstlisting}[caption={\code{SystemMatrix::mv}}]
+// y = S * x  =  (A*x0 + C*x1;  B*x0 + D*x1)
+void mv(const SystemVector<Scalar>& x, SystemVector<Scalar>& y) const
+{
+    using namespace Dune::Indices;
+    A->mv (x[_0], y[_0]);   C->umv(x[_1], y[_0]);
+    B->mv (x[_0], y[_1]);   D->umv(x[_1], y[_1]);
+}
+\end{lstlisting}
+
+\code{WellDofLayout} is plain data filled by \code{ISTLSolverSystem}: the
+prefix sums of the per-well $D_j$ sizes (\code{wellBlockOffsets}), the
+index of the well pressure variable, and per-well pressure-control flags.
+It answers ``which merged well block rows belong to well $j$'' and the
+reverse (\code{wellOfBlock}, a binary search).
+
+\subsection{\texttt{WellMatrixMerger}}
+\label{sec:merger}
+
+\code{WellMatrixMerger} builds the global well blocks from the per-well
+ones:
+\begin{itemize}
+  \item $D$: the $D_j$ placed along the diagonal at row and column offset
+        $\sum_{k<j} D_k.N()$;
+  \item $B$: the rows of $B_j$ at the same row offset, with each local
+        perforation column $\ell$ mapped to cell \code{wellCells[j][$\ell$]};
+  \item $C$: the rows of $C_j$ mapped to their cells, with the column offset
+        of well $j$.
+\end{itemize}
+It keeps each well's local sparsity pattern.  \code{buildStructure()}
+records the exact pattern of every $B_j$, $C_j$, $D_j$ and the perforated
+cells (\code{WellMatrixStructure}); comparing patterns, not only sizes,
+matters for multisegment wells, whose $D$ connectivity follows the segment
+topology.  \code{hasSameStructure()} compares the current wells against
+this cache.  If nothing changed, \code{updateValues()} rewrites the values
+of the existing merged matrices without reallocating.
+
+\subsection{\texttt{SystemPreconditioner}}
+
+\begin{lstlisting}[caption={Class template (abridged)}]
+template <class Scalar, class ResOp,
+          class ResComm = Dune::Amg::SequentialInformation>
+class SystemPreconditioner
+    : public Dune::PreconditionerWithUpdate<SystemVector<Scalar>,
+                                            SystemVector<Scalar>>
+{
+    static constexpr bool isParallel
+        = !std::is_same_v<ResComm, Dune::Amg::SequentialInformation>;
+    using ResFlexibleSolverType = Dune::FlexibleSolver<ResOp>;
+    using WellOperator = Dune::MatrixAdapter<WWMatrix<Scalar>,
+                                             WellVector<Scalar>, WellVector<Scalar>>;
+    using WellFlexibleSolverType = Dune::FlexibleSolver<WellOperator>;
+    ...
+};
+\end{lstlisting}
+
+One template serves the sequential (\code{ResOp = SeqResOperator}) and the
+parallel (\code{ResOp = ParResOperator}, \code{ResComm = ParResComm})
+cases.  The two constructors are selected with \code{requires(!isParallel)}
+and \code{requires(isParallel)}; the parallel one also takes the reservoir
+communicator.
+
+\paragraph{Construction (\code{initSubSolvers}).}
+It reads the three sub-trees and the \code{add\_wells} flag, wraps the
+system weights calculator so that the reservoir sub-solvers get only the
+reservoir part, and builds:
+\begin{itemize}
+  \item the reservoir operator \code{rop\_} on $A$ (with the communicator
+        in parallel), and the reservoir smoother on it;
+  \item either the reservoir CPR solver on the same operator, or, with
+        \code{add\_wells}, the \code{SystemCprwPressureStage} with the
+        coarse solver sub-tree and the CPRW options (and an error if no
+        weights calculator is configured);
+  \item the well solver on a \code{MatrixAdapter} over $D$, without a
+        weights calculator.
+\end{itemize}
+Work vectors (\code{resRes\_}, \code{resSol\_}, \code{dresSol\_},
+\code{tmp\_resRes\_} and the well equivalents) are sized from
+\code{A.N()} and \code{D.N()}.
+
+\paragraph{Application.}
+\code{apply} follows Section~\ref{sec:algorithm} literally, with
+\code{mmv} for the residual updates.  Sub-solvers may overwrite their
+right-hand side, so each is called on a copy (\code{tmp\_resRes\_},
+\code{tmp\_wRes\_}).  In parallel runs, \code{copyOwnerToAll} makes the
+reservoir residual consistent before each reservoir sub-solve, and the
+reservoir result before it is returned.
+
+\paragraph{Updates.}
+\begin{itemize}
+  \item \code{update()}: called when the matrix values change but the
+        well structure does not.  It updates the CPR solver (new weights,
+        coarse matrix, AMG hierarchy) or the CPRW stage (new weights and
+        coarse entries, coarse solver update), the smoother, and the well
+        solver (e.g.\ a new UMFPACK factorisation).
+  \item \code{updateForChangedWellStructure()}: called when wells open,
+        close or change pattern.  It updates the reservoir sub-solvers
+        (rebuilding the CPRW coarse structure, whose size depends on the
+        number of wells), creates a new well solver for the new $D$, and
+        resizes the well work vectors.
+  \item \code{hasPerfectUpdate()} returns \code{true}.
+\end{itemize}
+
+\subsection{\texttt{ISTLSolverSystem}}
+
+\code{ISTLSolverSystem<TypeTag>} derives from \code{ISTLSolver<TypeTag>}
+and reuses its matrix and right-hand side handling, communication, CPR
+weight calculators and convergence check.  A \code{static\_assert}
+restricts it to \code{Indices::numEq == 3}.
+
+\paragraph{\code{prepare()}.}
+\begin{enumerate}
+  \item \code{initPrepare} (base class) stores the reservoir matrix and
+        right-hand side.
+  \item Read \code{well\_weight\_type} (validated) and
+        \code{well\_identity\_on\_pressure\_control}.
+  \item Collect the per-well blocks with \code{addBCDMatrix}, build the
+        \code{WellDofLayout} (offsets; pressure-control flags if
+        requested, with a consistency check against the number of wells).
+  \item Compare the well structure with the cache.  In parallel all ranks
+        must take the same branch, because creating and updating the
+        solver involve different collective operations, so the decision
+        is a global \code{max} over ranks.
+  \item Structure changed (or first call): build the merged matrices, set
+        the \code{SystemMatrix} pointers, store the new structure, then
+        either create the solver or call
+        \code{updateForChangedWellStructure()} on the existing
+        preconditioner (falling back to re-creating the solver if the cast
+        to the expected preconditioner type fails).
+  \item Otherwise: update the merged values in place, refresh the pointers
+        (the reservoir matrix may have moved), and call
+        \code{update()}.
+\end{enumerate}
+
+\paragraph{Weights.}
+\code{createSystemSolver} builds the reservoir weights calculator from
+\code{reservoir\_solver} (\code{trueimpes}, \code{quasiimpes} or
+\code{trueimpesanalytic}) and wraps it into a system weights calculator
+whose well part is \code{computeWellWeights} (Section~\ref{sec:cprw}).
+The well part is recomputed on every call, so it follows the current $D$.
+
+\paragraph{Solver.}
+Sequential runs use \code{SystemSeqOp = Dune::MatrixAdapter<SystemMatrix,
+SystemVector, SystemVector>} and a \code{Dune::FlexibleSolver} over it.
+Parallel runs use \code{SystemParOp}, an
+\code{OverlappingSchwarzOperator} over the system matrix with the
+communicator of Section~\ref{sec:parallel}.  The outer solver and its
+preconditioner come from the full property tree, so the factory creates
+the \code{SystemPreconditioner}.
+
+\paragraph{\code{solve()}.}
+Sizes the system vectors, copies the reservoir right-hand side, sets the
+well right-hand side and the initial guess to zero, runs the outer solver,
+and copies $x_r$ back.  With \code{verbosity > 10} it writes the reservoir
+system to file first, like \code{ISTLSolver::solve}, so the two paths can
+be compared; the CPRW stage likewise writes its coarse matrix and
+right-hand side in Matrix Market format.
+
+\subsection{Factory registration and instantiation}
+
+\code{SystemPreconditionerFactory.cpp} registers the \code{system\_cpr}
+creator through \code{StandardPreconditioners} specialisations:
+\begin{itemize}
+  \item \code{SystemSeqOp} with \code{SequentialInformation}: sequential
+        preconditioner;
+  \item \code{SystemParOp} with \code{SystemComm}: parallel preconditioner,
+        built with the reservoir part of the communicator;
+  \item \code{SystemParOp} with \code{SequentialInformation}: a sequential
+        preconditioner on each rank's local matrix, without communication.
+        \code{ISTLSolverSystem} does not use this one.
+\end{itemize}
+\code{SystemPreconditioner.cpp} instantiates the preconditioners, the
+outer \code{FlexibleSolver}s and factories for both operators, and the
+well \code{FlexibleSolver}, for \code{double} and, with
+\code{FLOW\_INSTANTIATE\_FLOAT}, \code{float}.
+
+\subsection{Parallel runs}
+\label{sec:parallel}
+
+Reservoir unknowns are distributed with overlap, as in the rest of Flow.
+Wells are rank local: each rank merges the blocks of its own wells, and
+the well part of the system vector has no overlap.  The system
+communicator is
+\[
+\code{SystemComm} = \code{MultiCommunicator<OwnerOverlapCopyCommunication, JacComm>}.
+\]
+\code{MultiCommunicator} applies the reservoir communicator to \code{v[\_0]}
+and \code{JacComm} to \code{v[\_1]}.  \code{JacComm} does no projection or
+copying, and sums dot products and norms over all ranks, so Krylov scalars
+include every rank's wells.  In the CPRW stage, the coarse communicator
+appends each rank's wells as owned unknowns after the reservoir ones, the
+same convention as the classic CPRW.
+
+% ===================================================================
+\section{Configuration}
+\label{sec:config}
+% ===================================================================
+
+\subsection{Selecting the solver}
+
+\code{ISTLSolverRuntimeOptionProxy} creates \code{ISTLSolverSystem} when
+\code{--linear-solver} is \code{system\_cpr} or \code{system\_cprw}, or is
+a JSON file whose \code{preconditioner.type} is \code{system\_cpr}.  It
+then requires \code{--linear-solver-accelerator=cpu}, three equations,
+and \code{--matrix-add-well-contributions=false}:
+
+\begin{lstlisting}[style=json]
+flow CASE.DATA --linear-solver=system_cpr \
+     --matrix-add-well-contributions=false
+\end{lstlisting}
+
+\subsection{Built-in configuration}
+
+\code{setupSystemCPR} builds the tree below.  The outer \code{maxiter}
+and \code{tol} default to 20 and 0.005, as for the CPR solvers, unless
+set on the command line.  The outer solver is \code{bicgstab}, or
+\code{gmres} with \code{newton\_use\_gmres}.
+
+\begin{lstlisting}[style=json,caption={Equivalent JSON of the built-in \code{system\_cpr} (\code{system\_cprw} sets \code{add\_wells} to \code{true})}]
+{
+  "maxiter": 20, "tol": 0.005, "verbosity": 0, "solver": "bicgstab",
+  "preconditioner": {
+    "type": "system_cpr",
+    "well_weight_type": "cellavg",
+    "well_transfer": "classic",
+    "well_identity_on_pressure_control": "true",
+    "well_coarse_diagonal": "contract_d",
+    "reservoir_smoother": {
+      "maxiter": 1, "tol": 0.005, "verbosity": 0,
+      "solver": "preconditioner2inverseoperator",
+      "preconditioner": { "type": "paroverilu0", "relaxation": 1.0 }
+    },
+    "reservoir_solver": {
+      "maxiter": 1, "tol": 0.005, "verbosity": 0,
+      "solver": "preconditioner2inverseoperator",
+      "preconditioner": {
+        "type": "cpr", "relaxation": 1.0,
+        "use_well_weights": "false", "add_wells": "false",
+        "weight_type": "trueimpes",
+        "pre_smooth": 0, "post_smooth": 0,
+        "finesmoother": { "type": "jac", "relaxation": 1.0 },
+        "verbosity": 0,
+        "coarsesolver": {
+          "maxiter": 1, "tol": 0.1, "solver": "loopsolver", "verbosity": 0,
+          "preconditioner": { "type": "amg", "...": "setupDuneAMG defaults" }
+        }
+      }
+    },
+    "well_solver": {
+      "maxiter": 1, "tol": 0.005, "verbosity": 0, "solver": "umfpack"
+    }
+  }
+}
+\end{lstlisting}
+
+The CPR fine smoother is set to \code{jac} only because it is never
+applied with zero pre- and post-smoothing steps, and Jacobi is the
+cheapest to set up.  \code{setupDuneAMG} fills in the coarse AMG options:
+\code{alpha 0.333}, \code{coarsenTarget 1200}, one pre- and one
+post-smoothing step with \code{ilu0}, \code{maxlevel 15}, and the remaining
+Dune AMG defaults.
+
+\subsection{JSON validation}
+
+For a JSON file with \code{preconditioner.type = system\_cpr},
+\code{validateSystemCPRTree} checks, when the file is read:
+\begin{itemize}
+  \item the three sub-trees \code{reservoir\_solver},
+        \code{reservoir\_smoother} and \code{well\_solver} exist;
+  \item \code{reservoir\_solver} uses the \code{cpr} preconditioner;
+  \item with \code{add\_wells}, \code{well\_transfer} and
+        \code{well\_coarse\_diagonal} are valid values (so that a typo fails
+        at setup, not at the first linear solve);
+  \item a Krylov well solver is only used with a \code{flexgmres} outer
+        solver.
+\end{itemize}
+\code{well\_weight\_type} is validated in \code{ISTLSolverSystem::prepare}.
+
+% ===================================================================
+\section{Tests}
+\label{sec:tests}
+% ===================================================================
+
+\begin{description}
+  \item[\code{test\_WellMatrixMerger}] empty well set; expected merged
+    matrices and structure; value update reusing the structure; structure
+    change detected for a changed well pattern, coupling pattern, and
+    perforation mapping.
+  \item[\code{test\_SystemCprwPressureStage}] coarse matrix equals
+    $R\,S\,P$; well coupling present; reservoir block equals the plain CPR
+    contraction; $RP = I$ for selecting weights; the transfer mode does not
+    change the coarse matrix; the classic transfer drops the well residual
+    and correction; a pressure-controlled well has a zero coarse right-hand
+    side; unknown option values are rejected; a zero coarse well diagonal is
+    regularised; no wells gives a reservoir-only coarse system.
+\end{description}
+\code{test\_setuppropertytree} covers the JSON validation (missing
+sub-trees, a reservoir solver without \code{cpr}, a Krylov well solver
+with and without a flexible outer solver, a complete \code{system\_cprw}
+file) and the rejection of
+\code{--matrix-add-well-contributions=true}.  There is no regression test
+that runs a full simulation with \code{system\_cpr}.
+
+% ===================================================================
+\section{Limitations}
+\label{sec:limits}
+% ===================================================================
+
+\begin{itemize}
+  \item \textbf{Three-equation black-oil only.}  \code{numResDofs = 3} and
+        \code{numWellDofs = 4} are compile-time constants; models with
+        extra equations (energy, polymer molecular weight, solvent, \ldots)
+        are rejected.
+  \item \textbf{Well contributions must stay out of the matrix}
+        (\code{--matrix-add-well-contributions=false}).
+  \item \textbf{CPU only} upstream.  A GPU backend is in the PR branch
+        \code{pr/gpu-system-solver}
+        (\code{gpu\_system\_cpr\_backend\_unification.tex}).
+  \item \textbf{Setup at every linearisation.}  \code{update()} refreshes
+        every sub-solver, including the AMG hierarchy and the well
+        factorisation, at each Newton iteration; there is no option to
+        reuse a setup.
+  \item \textbf{Stationarity} is only checked for Krylov well solvers,
+        not for a \code{loopsolver} that can stop on its tolerance.
+\end{itemize}
+
+% ===================================================================
+\section{Related Documents}
+% ===================================================================
+
+\begin{itemize}
+  \item \code{system\_cpr\_description.tex} (June 2026): earlier, longer
+        description of the method.  It predates the CPRW pressure stage and
+        some later changes; this document reflects the current code.
+  \item \code{new\_system\_solver\_guide.tex}: how to add another system
+        preconditioner.
+  \item \code{well\_contributions\_paths.tex}: the ways well contributions
+        reach the linear solver.
+  \item \code{gpu\_system\_cpr\_plan.tex}, \code{gpu\_system\_cpr\_impl.tex},
+        \code{gpu\_system\_cpr\_profiling.tex}: planning, first
+        implementation and profiling of the GPU port.
+  \item \code{gpu\_system\_cpr\_backend\_unification.tex}: the GPU backend
+        as in the PR, built on the classes described here.
+  \item \code{gpu\_hypre\_wave32\_unified\_memory.tex}: Hypre on AMD RDNA
+        GPUs.
+\end{itemize}
+
+\end{document}

@@ -1,0 +1,781 @@
+% rebase_fixes_gpu_system_0_15.tex
+% Documents the post-rebase compilation fixes for the gpu_system_0.15 branch
+% and proposes validation tests.
+% Part of the opm-syssolver research extension.
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{tocloft}
+\usepackage{titlesec}
+
+% -------------------------------------------------------------------
+% Code listing style
+% -------------------------------------------------------------------
+\lstdefinestyle{cpp}{
+  language=C++,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  stringstyle=\color{orange!80!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  tabsize=4,
+  showstringspaces=false,
+  captionpos=b,
+}
+
+\lstdefinestyle{diff}{
+  basicstyle=\ttfamily\small,
+  numbers=none,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  breaklines=true,
+  showstringspaces=false,
+  moredelim=[is][\color{green!60!black}]{@@+}{@@},
+  moredelim=[is][\color{red!70!black}]{@@-}{@@},
+}
+
+\lstdefinestyle{bash}{
+  language=bash,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  numbers=none,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  breaklines=true,
+  showstringspaces=false,
+  captionpos=b,
+}
+
+\lstdefinestyle{json}{
+  basicstyle=\ttfamily\small,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  frame=single,
+  frameround=tttt,
+  framesep=4pt,
+  breaklines=true,
+  showstringspaces=false,
+  captionpos=b,
+  string=[s]{"}{"},
+  stringstyle=\color{orange!80!black},
+  comment=[l]{:\ "},
+  commentstyle=\color{black},
+  morecomment=[l]{:"},
+}
+
+\lstset{style=cpp}
+
+% -------------------------------------------------------------------
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+  citecolor=green!50!black,
+}
+
+% -------------------------------------------------------------------
+\title{Branch \texttt{gpu\_system\_0.15}:\\
+       Post-Rebase Compilation Fixes\\
+       and Proposed Validation Tests}
+\author{OPM System Solver --- \texttt{opm-syssolver}}
+\date{May 2026}
+% -------------------------------------------------------------------
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+After rebasing the \texttt{gpu\_system\_0.15} branch onto the latest upstream
+\texttt{opm-simulators}, three categories of compilation errors surfaced.
+This document records (i)~the root cause of each error, (ii)~the precise
+fix applied, and (iii)~a proposed test plan to validate the branch before
+production benchmarks.  Two files were modified:
+\texttt{ISTLSolverRuntimeOptionProxy.hpp} and
+\texttt{ISTLSolverGPUSystem.hpp}.  All fixes are backward-compatible and
+introduce no behavioural changes.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{Context}
+\label{sec:context}
+% ===================================================================
+
+The \texttt{gpu\_system\_0.15} branch carries the GPU system solver
+(\texttt{ISTLSolverGPUSystem}) and its supporting infrastructure
+(\texttt{GpuSystemPreconditioner}, \texttt{GpuSystemTypes}, etc.)
+on top of \texttt{opm-simulators}.  The branch was rebased to pick up
+upstream changes that included three breaking API modifications:
+
+\begin{enumerate}
+  \item \textbf{HIP/CUDA preprocessor guard restructuring.}
+        The \texttt{ISTLSolverRuntimeOptionProxy.hpp} header was reorganised
+        with \texttt{\#if USE\_HIP / \#elif HAVE\_CUDA} guards, but the
+        \texttt{ISTLSolverGPUSystem.hpp} include was only placed under
+        the \texttt{HAVE\_CUDA} branch.
+
+  \item \textbf{\texttt{AbstractISTLSolver} template signature change.}
+        Upstream changed \texttt{AbstractISTLSolver<TypeTag>} to
+        \texttt{AbstractISTLSolver<SparseMatrixAdapter, Vector>},
+        decoupling the solver interface from the property system.
+
+  \item \textbf{\texttt{WellMatrixMerger} API redesign.}
+        The incremental \texttt{addWell()} / \texttt{finalize()} /
+        \texttt{getMergedB()} pattern was replaced with a batch constructor
+        plus \texttt{buildMatrices()} / \texttt{updateValues()} methods.
+        Well residual merging was removed from the merger entirely.
+\end{enumerate}
+
+The build environment is AMD ROCm (HIP) on an AMD gfx1100 GPU.  Both
+\texttt{USE\_HIP=1} and \texttt{HAVE\_CUDA=1} are defined simultaneously
+by the OPM HIP build system, which makes \texttt{\#if USE\_HIP / \#elif
+HAVE\_CUDA} precedence critical.
+
+% ===================================================================
+\section{Compilation Errors and Fixes}
+\label{sec:fixes}
+% ===================================================================
+
+% -------------------------------------------------------------------
+\subsection{Fix 1: Missing \texttt{ISTLSolverGPUSystem.hpp} include under
+            HIP guard}
+\label{sec:fix1}
+% -------------------------------------------------------------------
+
+\paragraph{Error.}
+\begin{lstlisting}[style=bash]
+ISTLSolverRuntimeOptionProxy.hpp:179:
+  error: use of undeclared identifier 'gpusystem'
+\end{lstlisting}
+
+\paragraph{Root cause.}
+When both \texttt{USE\_HIP} and \texttt{HAVE\_CUDA} are defined, the
+\texttt{\#if USE\_HIP} branch takes precedence.  That branch included
+\texttt{gpuistl\_hip/ISTLSolverGPUISTL.hpp} but \emph{not}
+\texttt{gpusystem/ISTLSolverGPUSystem.hpp}.  The GPU system solver
+header was only under the \texttt{\#elif HAVE\_CUDA} branch, which is
+never reached on HIP builds.
+
+Additionally, two usage sites guarded the \texttt{gpusystem} and
+\texttt{gpuistl} instantiations with \texttt{\#if HAVE\_CUDA} alone,
+which would also fail on HIP-only builds.
+
+\paragraph{Fix.}
+Three changes to \texttt{ISTLSolverRuntimeOptionProxy.hpp}:
+
+\begin{lstlisting}[style=cpp,caption={Added include under USE\_HIP branch}]
+#if USE_HIP
+#include <opm/simulators/linalg/gpuistl_hip/ISTLSolverGPUISTL.hpp>
+#include <opm/simulators/linalg/gpusystem/ISTLSolverGPUSystem.hpp>  // ADDED
+#elif HAVE_CUDA
+#include <opm/simulators/linalg/gpuistl/ISTLSolverGPUISTL.hpp>
+#include <opm/simulators/linalg/gpusystem/ISTLSolverGPUSystem.hpp>
+#endif
+\end{lstlisting}
+
+\begin{lstlisting}[style=cpp,caption={Changed guards at GPU system solver usage (line 179) and GPU ISTL usage (line 206)}]
+// Before:
+#if HAVE_CUDA
+// After:
+#if HAVE_CUDA || USE_HIP
+\end{lstlisting}
+
+\paragraph{Rationale.}
+The \texttt{gpusystem/} directory is backend-agnostic --- the same
+\texttt{ISTLSolverGPUSystem.hpp} works for both CUDA and HIP
+(the HIP hipify system translates the underlying \texttt{gpuistl}
+calls automatically).  The guard should therefore be
+\texttt{HAVE\_CUDA || USE\_HIP} at all usage sites.
+
+% -------------------------------------------------------------------
+\subsection{Fix 2: \texttt{AbstractISTLSolver} template parameter mismatch}
+\label{sec:fix2}
+% -------------------------------------------------------------------
+
+\paragraph{Error.}
+\begin{lstlisting}[style=bash]
+ISTLSolverGPUSystem.hpp:83:
+  error: too few template arguments for class template
+         'AbstractISTLSolver'
+\end{lstlisting}
+
+\paragraph{Root cause.}
+Upstream changed \texttt{AbstractISTLSolver} from a single
+\texttt{TypeTag} template parameter to two explicit parameters:
+
+\begin{lstlisting}[style=cpp]
+// Old upstream:
+template<class TypeTag>
+class AbstractISTLSolver { ... };
+
+// New upstream:
+template<class SparseMatrixAdapter, class Vector>
+class AbstractISTLSolver { ... };
+\end{lstlisting}
+
+The \texttt{ISTLSolverGPUSystem} class still used the old
+\texttt{AbstractISTLSolver<TypeTag>} form.
+
+\paragraph{Fix.}
+Updated the class declaration and all four internal references:
+
+\begin{lstlisting}[style=cpp,caption={Updated class declaration (line 83)}]
+// Before:
+class ISTLSolverGPUSystem : public AbstractISTLSolver<TypeTag>
+
+// After:
+class ISTLSolverGPUSystem
+    : public AbstractISTLSolver<
+          GetPropType<TypeTag, Properties::SparseMatrixAdapter>,
+          GetPropType<TypeTag, Properties::GlobalEqVector>>
+\end{lstlisting}
+
+Three additional references inside the class body were updated from
+\texttt{AbstractISTLSolver<TypeTag>} to
+\texttt{AbstractISTLSolver<SparseMatrixAdapter, Vector>}:
+
+\begin{itemize}
+  \item Line 269: \texttt{getWellSolution()} return type
+  \item Line 274: \texttt{WellSolutionView} construction
+  \item Line 347: \texttt{checkConvergence()} qualified call
+\end{itemize}
+
+These use the locally defined type aliases \texttt{SparseMatrixAdapter}
+and \texttt{Vector} that were already present in the class.
+
+% -------------------------------------------------------------------
+\subsection{Fix 3: \texttt{WellMatrixMerger} API redesign}
+\label{sec:fix3}
+% -------------------------------------------------------------------
+
+\paragraph{Error.}
+\begin{lstlisting}[style=bash]
+ISTLSolverGPUSystem.hpp:380:
+  error: no matching constructor for initialization of
+         'WellMatrixMerger<Scalar>'
+ISTLSolverGPUSystem.hpp:382:
+  error: no member named 'addWell' in 'WellMatrixMerger<double>'
+ISTLSolverGPUSystem.hpp:386:
+  error: no member named 'finalize' in 'WellMatrixMerger<double>'
+ISTLSolverGPUSystem.hpp:388-396:
+  error: no member named 'getMergedWellResidual'/'getWellDofOffsets'/
+         'getMergedB'/'getMergedC'/'getMergedD'
+\end{lstlisting}
+
+\paragraph{Root cause.}
+The upstream \texttt{WellMatrixMerger} was redesigned from an incremental
+builder pattern to a batch-initialisation pattern.  The old and new APIs
+differ significantly:
+
+\begin{center}
+\begin{tabular}{@{}p{0.45\textwidth}p{0.45\textwidth}@{}}
+\toprule
+\textbf{Old API} & \textbf{New API} \\
+\midrule
+\texttt{WellMatrixMerger(numResDofs)} &
+\texttt{WellMatrixMerger(numResDofs, bMats, cMats, dMats, wellCells)} \\[4pt]
+
+\texttt{addWell(B, C, D, cells, id, name, res)} &
+(all wells passed to constructor) \\[4pt]
+
+\texttt{finalize()} &
+(not needed) \\[4pt]
+
+\texttt{getMergedB/C/D()} &
+\texttt{buildMatrices(B, C, D)} (out params) \\[4pt]
+
+--- &
+\texttt{updateValues(B, C, D)} (values only, no realloc) \\[4pt]
+
+--- &
+\texttt{hasSameStructure(cachedStruct)} \\[4pt]
+
+--- &
+\texttt{buildStructure()} $\to$ \texttt{WellMatrixStructure} \\[4pt]
+
+\texttt{getMergedWellResidual()} &
+(removed; caller merges residuals) \\[4pt]
+
+\texttt{getWellDofOffsets()} &
+(removed; caller builds offsets) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Fix.}
+The old code block (lines 380--397) was:
+
+\begin{lstlisting}[style=cpp,caption={Old WellMatrixMerger usage (removed)}]
+WellMatrixMerger<Scalar> merger(M.N());
+for (std::size_t i = 0; i < b_matrices.size(); ++i) {
+    merger.addWell(b_matrices[i], c_matrices[i], d_matrices[i],
+                   wcells[i], static_cast<int>(i),
+                   "Well" + std::to_string(i + 1), well_residuals[i]);
+}
+merger.finalize();
+
+mergedWellResidual_ = std::move(merger.getMergedWellResidual());
+wellDofOffsets_     = std::move(merger.getWellDofOffsets());
+
+const std::size_t newWellDofs = merger.getMergedD().N();
+const bool needRebuild = !sysInitialized_
+                       || (newWellDofs != cachedWellDofs_);
+
+mergedB_ = std::move(merger.getMergedB());
+mergedC_ = std::move(merger.getMergedC());
+mergedD_ = std::move(merger.getMergedD());
+cachedWellDofs_ = newWellDofs;
+\end{lstlisting}
+
+Replaced with:
+
+\begin{lstlisting}[style=cpp,caption={New WellMatrixMerger usage}]
+const WellMatrixMerger<Scalar> merger(
+    M.N(), b_matrices, c_matrices, d_matrices, wcells);
+
+// Merge well residuals and build dof offsets
+// (no longer done by merger).
+mergeWellResiduals(well_residuals);
+
+// Determine total well DOFs and whether a rebuild is needed.
+std::size_t newWellDofs = 0;
+for (const auto& d : d_matrices) {
+    newWellDofs += d.N();
+}
+const bool needRebuild = !sysInitialized_
+                       || (newWellDofs != cachedWellDofs_);
+
+if (needRebuild) {
+    merger.buildMatrices(mergedB_, mergedC_, mergedD_);
+} else {
+    merger.updateValues(mergedB_, mergedC_, mergedD_);
+}
+cachedWellDofs_ = newWellDofs;
+\end{lstlisting}
+
+A new private helper method \texttt{mergeWellResiduals()} was added, following
+the same pattern used by the CPU system solver (\texttt{ISTLSolverSystem}):
+
+\begin{lstlisting}[style=cpp,caption={New \texttt{mergeWellResiduals()} helper}]
+void mergeWellResiduals(
+    const std::vector<WellVectorT<Scalar>>& wellResiduals)
+{
+    int totalSize = 0;
+    wellDofOffsets_.clear();
+    wellDofOffsets_.push_back(0);
+    for (const auto& res : wellResiduals) {
+        totalSize += res.N();
+        wellDofOffsets_.push_back(totalSize);
+    }
+    mergedWellResidual_.resize(totalSize);
+    int offset = 0;
+    for (const auto& res : wellResiduals) {
+        for (std::size_t i = 0; i < res.N(); ++i) {
+            mergedWellResidual_[offset + i] = res[i];
+        }
+        offset += res.N();
+    }
+}
+\end{lstlisting}
+
+\paragraph{Design improvement.}
+The new code also takes advantage of the \texttt{updateValues()} path:
+when the well structure has not changed between Newton steps (the common
+case), only the numerical values in the merged B, C, D matrices are
+overwritten.  This avoids re-allocating and rebuilding the BCRS sparsity
+pattern, which was previously done unconditionally via
+\texttt{getMergedB/C/D()} move semantics.
+
+% ===================================================================
+\section{Summary of Modified Files}
+\label{sec:summary}
+% ===================================================================
+
+\begin{center}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{File} & \textbf{Insertions} & \textbf{Deletions} \\
+\midrule
+\texttt{opm/simulators/linalg/ISTLSolverRuntimeOptionProxy.hpp} & 3 & 2 \\
+\texttt{opm/simulators/linalg/gpusystem/ISTLSolverGPUSystem.hpp} & 39 & 18 \\
+\midrule
+\textbf{Total} & 42 & 20 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+All changes are API-adaptation only.  No algorithmic or behavioural
+changes were introduced.  The build completes at 100\% with only a
+pre-existing \texttt{-Wsign-compare} warning in the upstream
+\texttt{WellMatrixMerger.hpp}.
+
+% ===================================================================
+\section{Proposed Validation Tests}
+\label{sec:tests}
+% ===================================================================
+
+The following test plan validates correctness and performance of the
+\texttt{gpu\_system\_0.15} branch after the rebase fixes.  Tests are
+organised in three tiers: smoke tests (quick, catch regressions),
+correctness tests (medium, verify numerical output), and performance
+benchmarks (long, measure throughput).
+
+All GPU tests use the solver configuration
+\texttt{gpu\_systemsolver.json}:
+
+\begin{lstlisting}[style=json,caption={\texttt{gpu\_systemsolver.json} --- GPU system CPR configuration}]
+{
+    "solver": "gmres",
+    "preconditioner": {
+        "type": "gpu_system_cpr",
+        "reservoir_smoother": {
+            "solver": "loopsolver",
+            "preconditioner": { "type": "opmilu0" }
+        },
+        "reservoir_solver": {
+            "solver": "loopsolver",
+            "preconditioner": {
+                "type": "cpr",
+                "weight_type": "trueimpes",
+                "coarsesolver": {
+                    "solver": "loopsolver",
+                    "preconditioner": { "type": "opmilu0" }
+                }
+            }
+        },
+        "well_solver": {
+            "solver": "umfpack",
+            "preconditioner": { "type": "ilu0" }
+        }
+    }
+}
+\end{lstlisting}
+
+% -------------------------------------------------------------------
+\subsection{Tier 1: Smoke Tests (compilation and basic execution)}
+\label{sec:tier1}
+% -------------------------------------------------------------------
+
+These tests verify that the binary links correctly and can launch
+a simulation without crashing.  Expected time: under 2 minutes each.
+
+\begin{enumerate}[label=\textbf{T1.\arabic*}]
+
+\item \textbf{Build verification.}
+  Confirm that \texttt{flow\_blackoil} compiles cleanly on both
+  CPU-only and HIP/CUDA configurations.
+\begin{lstlisting}[style=bash]
+cd opm-simulators/build
+cmake -DCMAKE_BUILD_TYPE=Release -DUSE_OPENMP=ON ..
+make -j8 flow_blackoil
+\end{lstlisting}
+  Pass criterion: exit code 0, no errors (warnings acceptable).
+
+\item \textbf{SPE1 --- GPU system solver, standard wells.}
+  The simplest 3-phase blackoil model.  Standard wells only (no MSW),
+  verifies the basic GPU system solver path without MSW complexity.
+\begin{lstlisting}[style=bash]
+./bin/flow_blackoil ~/Dev/opm-tests/spe1/SPE1CASE1.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=gpu_systemsolver.json
+\end{lstlisting}
+  Pass criterion: simulation completes, no GPU errors or assertions.
+
+\item \textbf{SPE1 --- CPU system solver baseline.}
+  Same model with the CPU system solver, to confirm the CPU path
+  is not broken by the rebase.
+\begin{lstlisting}[style=bash]
+./bin/flow_blackoil ~/Dev/opm-tests/spe1/SPE1CASE1.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=cpu \
+    --linear-solver=systemsolver_gmres_umfpack.json
+\end{lstlisting}
+
+\item \textbf{SPE1 --- Default OPM solver baseline.}
+  Same model with the default (non-system) solver.
+\begin{lstlisting}[style=bash]
+./bin/flow_blackoil ~/Dev/opm-tests/spe1/SPE1CASE1.DATA \
+    --use-system-solver=false
+\end{lstlisting}
+
+\end{enumerate}
+
+% -------------------------------------------------------------------
+\subsection{Tier 2: Correctness Tests (numerical validation)}
+\label{sec:tier2}
+% -------------------------------------------------------------------
+
+These tests verify that the GPU system solver produces numerically
+correct results by comparing against CPU baselines.  Expected time:
+5--30 minutes per model.
+
+\begin{enumerate}[label=\textbf{T2.\arabic*}]
+
+\item \textbf{SPE1 --- cross-solver comparison.}
+  Run all three solvers (T1.2, T1.3, T1.4) and compare the
+  \texttt{.UNSMRY} summary output.  Check that:
+  \begin{itemize}
+    \item Final field oil/water/gas production (\texttt{FOPT}, \texttt{FWPT},
+          \texttt{FGPT}) match within $10^{-4}$ relative tolerance.
+    \item Total Newton iterations differ by at most 5\%.
+    \item Total linear iterations differ by at most 20\% (solver-dependent).
+  \end{itemize}
+
+\item \textbf{MSW model --- GPU system solver with multi-segment wells.}
+  Multi-segment wells exercise the well merger's D-block connectivity,
+  which is the code most affected by Fix~3.
+\begin{lstlisting}[style=bash]
+./bin/flow_blackoil ~/Dev/opm-tests/msw/MSW-3D.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=gpu_systemsolver.json
+\end{lstlisting}
+  Compare \texttt{.UNSMRY} against CPU system solver and default solver.
+
+\item \textbf{SECTOR01\_MSW1 --- sector model with MSW.}
+  A larger sector model (used in prior benchmarks) that stresses the
+  well structure caching paths (structure changes during simulation
+  when wells open/close).
+\begin{lstlisting}[style=bash]
+./bin/flow_blackoil ~/Dev/opm-tests/sector01/SECTOR01_MSW1.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=gpu_systemsolver.json
+\end{lstlisting}
+  This model is critical because it exercises the \texttt{needRebuild}
+  vs.\ \texttt{updateValues} branching introduced in Fix~3.
+
+\item \textbf{SPE9 --- 9-point stencil model.}
+  A more complex pressure regime that stresses the CPR pressure
+  extraction in the GPU system preconditioner.
+\begin{lstlisting}[style=bash]
+./bin/flow_blackoil ~/Dev/opm-tests/spe9/SPE9_CP.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=gpu_systemsolver.json
+\end{lstlisting}
+
+\item \textbf{SPE3 --- gas injection model.}
+  Gas injection models can produce challenging well Jacobians.
+  Validates robustness of the well solver block.
+\begin{lstlisting}[style=bash]
+./bin/flow_blackoil ~/Dev/opm-tests/spe3/SPE3CASE1.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=gpu_systemsolver.json
+\end{lstlisting}
+
+\end{enumerate}
+
+% -------------------------------------------------------------------
+\subsection{Tier 3: Performance Benchmarks (full benchmark suite)}
+\label{sec:tier3}
+% -------------------------------------------------------------------
+
+These benchmarks replicate the existing \texttt{run-system-variants.sh}
+methodology but include the GPU system solver as an additional variant.
+Expected time: 1--4 hours per model.
+
+\begin{enumerate}[label=\textbf{T3.\arabic*}]
+
+\item \textbf{SECTOR01\_MSW1 --- full solver matrix.}
+  Run the existing CPU benchmark suite and add GPU variants:
+\begin{lstlisting}[style=bash]
+cd benchmark
+
+# Existing CPU system solver variants
+./run-system-variants.sh SECTOR01_MSW1 sector01
+
+# GPU system solver (manual runs)
+for solver in bicgstab flexgmres gmres; do
+    jq --arg s "$solver" '.solver = $s' \
+        ../gpu_systemsolver.json > properties/gpu_systemsolver_${solver}.json
+    ../opm-simulators/build/bin/flow_blackoil \
+        ~/Dev/opm-tests/sector01/SECTOR01_MSW1.DATA \
+        --use-system-solver=true \
+        --linear-solver-accelerator=gpu \
+        --linear-solver=properties/gpu_systemsolver_${solver}.json \
+        > logs/$(date +%Y%m%d_%H%M%S)_SECTOR01_MSW1_gpu_${solver}.log 2>&1
+done
+\end{lstlisting}
+
+  Metrics to compare (via \texttt{data-extract.py}):
+  \begin{itemize}
+    \item Total wall-clock time
+    \item Linear solver time
+    \item Linear iterations per Newton step
+    \item Wasted iterations (from convergence failures)
+  \end{itemize}
+
+\item \textbf{NORNE\_ATW2013 variants --- field-scale MSW models.}
+  The Norne ATW2013 family (1A\_MSW, 1B\_MSW, 2A\_MSW, 3A\_MSW)
+  provides progressively more complex well configurations.
+  Run each with the GPU system solver and compare against existing
+  CPU benchmark data in \texttt{benchmark/db/}.
+
+\item \textbf{GPU well solver variants.}
+  The GPU system solver currently uses \texttt{umfpack} as the well
+  solver.  Test alternative well solver configurations:
+
+\begin{center}
+\begin{tabular}{@{}llp{6cm}@{}}
+\toprule
+\textbf{Variant} & \textbf{Well solver} & \textbf{Motivation} \\
+\midrule
+\texttt{gpu\_umfpack}  & \texttt{umfpack}  & Direct solver baseline (current default) \\
+\texttt{gpu\_dilu}     & \texttt{dilu}     & Iterative, GPU-friendly diagonal ILU \\
+\texttt{gpu\_ilu0}     & \texttt{ilu0}     & Standard ILU(0), known good on CPU \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+  Generate configs by patching \texttt{gpu\_systemsolver.json}:
+\begin{lstlisting}[style=bash]
+for ws in dilu ilu0; do
+    jq --arg ws "$ws" \
+       '.preconditioner.well_solver.solver = $ws |
+        .preconditioner.well_solver.preconditioner.type = $ws' \
+       ../gpu_systemsolver.json > properties/gpu_systemsolver_gmres_${ws}.json
+done
+\end{lstlisting}
+
+\end{enumerate}
+
+% -------------------------------------------------------------------
+\subsection{Tier 4: Regression Guards}
+\label{sec:tier4}
+% -------------------------------------------------------------------
+
+\begin{enumerate}[label=\textbf{T4.\arabic*}]
+
+\item \textbf{Well structure change stress test.}
+  Use \texttt{SECTOR01\_MSW1} (wells open/close mid-simulation) and
+  verify that the \texttt{buildMatrices} path is taken on structure
+  changes and \texttt{updateValues} on subsequent Newton steps within
+  the same time step.  Add a temporary debug print in
+  \texttt{prepareGpuSystemSolver()} to log \texttt{needRebuild}:
+\begin{lstlisting}[style=cpp]
+if (needRebuild) {
+    OpmLog::debug("GPU system solver: rebuilding well structure "
+                  "(wellDofs: " + std::to_string(newWellDofs) + ")");
+    merger.buildMatrices(mergedB_, mergedC_, mergedD_);
+} else {
+    merger.updateValues(mergedB_, mergedC_, mergedD_);
+}
+\end{lstlisting}
+  Expected: rebuild at time step boundaries when wells change;
+  \texttt{updateValues} for inner Newton iterations.
+
+\item \textbf{Zero-well edge case.}
+  Run a model with no wells active (e.g., \texttt{SPE1CASE2\_NOWELLS.DATA})
+  through the GPU system solver.  Validates that the merger handles
+  empty input vectors and that the GPU solver can proceed with a
+  well-free system.
+\begin{lstlisting}[style=bash]
+./bin/flow_blackoil ~/Dev/opm-tests/spe1/SPE1CASE2_NOWELLS.DATA \
+    --use-system-solver=true \
+    --linear-solver-accelerator=gpu \
+    --linear-solver=gpu_systemsolver.json
+\end{lstlisting}
+
+\item \textbf{CPU system solver regression.}
+  Run the full \texttt{run-system-variants.sh} suite on
+  \texttt{SECTOR01\_MSW1} and verify that results match the
+  pre-rebase database entries in \texttt{benchmark/db/}.
+  This confirms that the upstream \texttt{WellMatrixMerger} changes
+  did not alter CPU system solver behaviour.
+
+\end{enumerate}
+
+% ===================================================================
+\section{Test Execution Checklist}
+\label{sec:checklist}
+% ===================================================================
+
+\begin{center}
+\begin{longtable}{@{}clp{6.5cm}c@{}}
+\toprule
+\textbf{ID} & \textbf{Tier} & \textbf{Description} & \textbf{Status} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{ID} & \textbf{Tier} & \textbf{Description} & \textbf{Status} \\
+\midrule
+\endhead
+T1.1 & 1 & Build verification (HIP) & $\checkmark$ \\
+T1.2 & 1 & SPE1 GPU system solver & $\square$ \\
+T1.3 & 1 & SPE1 CPU system solver & $\square$ \\
+T1.4 & 1 & SPE1 default solver & $\square$ \\
+T2.1 & 2 & SPE1 cross-solver comparison & $\square$ \\
+T2.2 & 2 & MSW-3D GPU system solver & $\square$ \\
+T2.3 & 2 & SECTOR01\_MSW1 GPU system solver & $\square$ \\
+T2.4 & 2 & SPE9 GPU system solver & $\square$ \\
+T2.5 & 2 & SPE3 GPU system solver & $\square$ \\
+T3.1 & 3 & SECTOR01\_MSW1 full solver matrix & $\square$ \\
+T3.2 & 3 & NORNE ATW2013 family & $\square$ \\
+T3.3 & 3 & GPU well solver variants & $\square$ \\
+T4.1 & 4 & Well structure change stress test & $\square$ \\
+T4.2 & 4 & Zero-well edge case & $\square$ \\
+T4.3 & 4 & CPU system solver regression & $\square$ \\
+\bottomrule
+\end{longtable}
+\end{center}
+
+T1.1 (build verification) is already passing --- \texttt{flow\_blackoil}
+compiles and links successfully on the HIP build after all three fixes.
+
+% ===================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ===================================================================
+
+The three post-rebase compilation failures were caused by upstream API
+evolution, not by conflicts in the research code itself.  All fixes are
+mechanical adaptations:
+
+\begin{enumerate}
+  \item Adding a missing \texttt{\#include} and widening preprocessor
+        guards from \texttt{HAVE\_CUDA} to \texttt{HAVE\_CUDA || USE\_HIP}.
+  \item Updating \texttt{AbstractISTLSolver<TypeTag>} to
+        \texttt{AbstractISTLSolver<SparseMatrixAdapter, Vector>}.
+  \item Replacing the old incremental \texttt{WellMatrixMerger} API
+        with the new batch constructor and \texttt{buildMatrices()}/\texttt{updateValues()}
+        pattern, plus a local \texttt{mergeWellResiduals()} helper.
+\end{enumerate}
+
+The new \texttt{WellMatrixMerger} API actually improves the GPU solver:
+the \texttt{updateValues()} path avoids reallocating sparsity patterns
+when well structure is unchanged, which was a gratuitous cost in the
+old code that called \texttt{getMergedB/C/D()} with move semantics
+every Newton step.
+
+\end{document}
