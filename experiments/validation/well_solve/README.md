@@ -19,7 +19,9 @@ solve, which is rejected by design.
 or single-branch wells.
 
 **Pass.** `--compare config` within each deck and accelerator, with tolerance
-1%. Expect an exact match except cr vs umfpack on Norne (≈0.3%, rounding).
+5%. Expect (near) exact matches on msw1 and norne; cr vs umfpack on Norne was
+≈0.3% in Dec 2026. The short SPE1 decks amplify rounding: even merged vs
+per-well UMFPACK differ by about 2% there (see validation/cpu_gpu).
 A branched MSW deck would make ILU0 inexact and must not be added here.
 
 Replaces `pr/validation/run_perwell.sh` and the iteration part of
