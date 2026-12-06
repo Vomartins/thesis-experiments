@@ -109,7 +109,9 @@ def compare(records, by, tol_pct):
             vals = [r.get(field) for r in runs]
             if None in vals:
                 return float("inf")
-            return 100.0 * (max(vals) / min(vals) - 1.0) if min(vals) > 0 else 0.0
+            if min(vals) == 0:
+                return 0.0 if max(vals) == 0 else float("inf")
+            return 100.0 * (max(vals) / min(vals) - 1.0)
         if max(spread("newton"), spread("linear")) > tol_pct:
             detail = ", ".join(f"{r['config']}/{r['acc']}/r{r['rep']}: "
                                f"{r.get('newton')}/{r.get('linear')}" for r in runs)

@@ -28,7 +28,9 @@ was produced through it.
 
 `validation/` establishes that the code computes the right thing:
 - `cpu_gpu`: the GPU backend equals the CPU backend;
-- `well_solve`: all exact well solves agree;
+- `cpu_gpu_hypre`: Hypre on the GPU stays close to Hypre on the CPU
+  (consistency within 10%, not equality);
+- `well_solve`: all exact well solves agree (on each backend);
 - `solution`: system_cpr does not change the physics compared with CPRW.
 
 `benchmark/` measures cost:

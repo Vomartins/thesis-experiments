@@ -11,6 +11,12 @@ A bug shows as a large deviation or a failed run, not as a few iterations.
 
 **Fixed.** Smoother dilu, coarse solve ilu0, well solve umfpack (host),
 GMRES(40), tol 0.005.
+The coarse solve is ilu0 because it is the same algorithm on both backends.
+Dune AMG has no GPU version. Hypre builds different hierarchies on the host
+and on the device: in Nov 2026, Hypre CPU vs GPU differed 6% on Norne and 9%
+on SHUTALL. A Hypre mismatch could not tell a bug in our code from a different
+coarse grid. Hypre on the GPU is checked separately, with a looser bound, in
+validation/cpu_gpu_hypre.
 **Varied.** Accelerator (cpu, gpu); stage0 and perwell, which are well-solve
 paths that both backends share.
 **Decks.**

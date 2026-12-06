@@ -11,7 +11,12 @@ merged UMFPACK solve:
 - UMFPACK, ILU0 applied once (`p2ioilu0`), ILU0 sweeps (`loopilu0m3`);
 - on the GPU, the device ILU0 and the cyclic reduction (`cr`).
 
-**Fixed.** Smoother dilu, coarse solve ilu0, GMRES(40), tol 0.005.
+**Fixed.** Smoother dilu, coarse solve Hypre, GMRES(40), tol 0.005.
+Hypre is the coarse solve of the benchmarks. The comparison is always within one
+backend, and Hypre is deterministic on each backend: benchmark repeats give
+identical counts. So its host vs device differences (see
+validation/cpu_gpu_hypre) do not matter here. Until Dec 2026 this experiment
+used the ilu0 coarse solve, which is about 3x slower on Norne.
 **Varied.** Well solver; merged/per-well; accelerator.
 **Not run.** cr on the CPU (GPU only). On the GPU, per-well with a device well
 solve, which is rejected by design.
@@ -20,7 +25,7 @@ or single-branch wells.
 
 **Pass.** `--compare config` within each deck and accelerator, with tolerance
 5%. Expect (near) exact matches on msw1 and norne; cr vs umfpack on Norne was
-≈0.3% in Dec 2026. The short SPE1 decks amplify rounding: even merged vs
+≈0.3% with Hypre (archive/pr-validation/out_gpuwell, Dec 2026). The short SPE1 decks amplify rounding: even merged vs
 per-well UMFPACK differ by about 2% there (see validation/cpu_gpu).
 A branched MSW deck would make ILU0 inexact and must not be added here.
 
