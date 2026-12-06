@@ -19,7 +19,13 @@ implementation is fastest on CPU and GPU?
 - accelerator.
 
 **Not run.** cr on the CPU; on the GPU, per-well with a device well solve.
-**Decks.** msw1, norne, x20 (two long single-branch MSWs).
+**Decks.** msw1, x20 (two long single-branch MSWs), ml8s2 (8 fishbone
+multilateral MSWs, see decks/multilateral), norne.
+On ml8s2 the wells are branched:
+- ILU0 is not exact there, so `p2ioilu0` and the ILU0 sweeps may change the
+  outer iterations. That cost is part of what is measured.
+- `cr` does not support branched wells and falls back to host UMFPACK
+  (`startHostWellFallback`), so its ml8s2 rows measure that fallback.
 **Reported.** As in outer_solver, plus the iteration-phase time per linear
 iteration (`ms_per_linear_it`), which isolates the cost of the apply.
 Profiling (rocprofv3) is a separate, manual step and is not part of this run.

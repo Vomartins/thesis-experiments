@@ -16,7 +16,7 @@ links directly.
 - Hypre BoomerAMG on the accelerator's device, also with `ps0`.
 
 Also varied: the accelerator. Baseline: CPRW, CPU.
-**Decks.** msw1, norne, x20.
+**Decks.** msw1, ml8s2 (8 fishbone multilateral MSWs, see decks/multilateral), norne, x20.
 **Reported.** As in outer_solver (median of 3 repeats).
 
 Replaces `benchmark/hypre` and the Nov 2026 coarse-solver/CPRW runs

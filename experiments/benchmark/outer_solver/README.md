@@ -18,7 +18,7 @@ tol 0.005, maxiter = restart = 40.
 - accelerator.
 
 Baseline: CPRW (OPM default) with the same outer solver, CPU only.
-**Decks.** msw1, norne, x20.
+**Decks.** msw1, ml8s2 (8 fishbone multilateral MSWs, see decks/multilateral), norne, x20.
 **Reported.** Median of 3 interleaved repeats:
 - linear solve time, simulation time;
 - Newton and linear iterations, including wasted ones (failed time steps);
