@@ -18,6 +18,14 @@ tol 0.005, maxiter = restart = 40.
 - accelerator.
 
 Baseline: CPRW (OPM default) with the same outer solver, CPU only.
+**Not run** (flow rejects them):
+- `bicgstabilu0` with gmres or bicgstab: system_cpr refuses a Krylov well
+  solve under a non-flexible outer solver (setupPropertyTree.cpp);
+- fgmres on the GPU: flexgmres has no GPU operator version
+  (FlexibleSolver_impl.hpp).
+
+The first run (20261206_205306) still had these 48 cases, which failed at
+setup (exit 1). Its other 168 runs are valid.
 **Decks.** msw1, ml8s2 (8 fishbone multilateral MSWs, see decks/multilateral), norne, x20.
 **Reported.** Median of 3 interleaved repeats:
 - linear solve time, simulation time;
