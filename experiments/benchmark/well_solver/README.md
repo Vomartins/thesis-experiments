@@ -19,13 +19,19 @@ implementation is fastest on CPU and GPU?
 - accelerator.
 
 **Not run.** cr on the CPU; on the GPU, per-well with a device well solve.
-**Decks.** msw1, x20 (two long single-branch MSWs), ml8s2 (8 fishbone
-multilateral MSWs, see decks/multilateral), norne.
+**Decks.** msw1 (two long single-branch MSWs), ml8s2 (8 fishbone multilateral
+MSWs, see decks/multilateral), norne. x20 is left out in the Dec 2026
+campaign.
 On ml8s2 the wells are branched:
 - ILU0 is not exact there, so `p2ioilu0` and the ILU0 sweeps may change the
   outer iterations. That cost is part of what is measured.
 - `cr` does not support branched wells and falls back to host UMFPACK
   (`startHostWellFallback`), so its ml8s2 rows measure that fallback.
+**Dec 2026 campaign scope.** For time, this campaign ran 1 repeat and no
+x20. CPU runs are deterministic, and their timing spread over 3 repeats was
+0.75% median (2.5% 90th percentile) in outer_solver. GPU runs with Hypre
+are not deterministic (see ../../README.md, Timing), so a single GPU timing
+carries that noise.
 **Reported.** As in outer_solver, plus the iteration-phase time per linear
 iteration (`ms_per_linear_it`), which isolates the cost of the apply.
 Profiling (rocprofv3) is a separate, manual step and is not part of this run.

@@ -13,8 +13,9 @@ merged UMFPACK solve:
 
 **Fixed.** Smoother dilu, coarse solve Hypre, GMRES(40), tol 0.005.
 Hypre is the coarse solve of the benchmarks. The comparison is always within one
-backend, and Hypre is deterministic on each backend: benchmark repeats give
-identical counts. So its host vs device differences (see
+backend. Hypre is deterministic on the CPU. On the GPU its setup is not:
+GMRES repeats vary by 0.9-3% in linear iterations (benchmark/outer_solver,
+Dec 2026), which is inside the 5% tolerance. So its host vs device differences (see
 validation/cpu_gpu_hypre) do not matter here. Until Dec 2026 this experiment
 used the ilu0 coarse solve, which is about 3x slower on Norne.
 **Varied.** Well solver; merged/per-well; accelerator.

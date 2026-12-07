@@ -105,8 +105,14 @@ python3 tools/plot.py results/benchmark/well_solver/<id>
 - Repeats are interleaved (all cases once, then again), so drift spreads over
   all configs.
 - Report the median, and min..max as the spread (`tools/plot.py` does this).
-- Iteration counts must be identical across repeats. A difference means the run
-  is not deterministic and has to be investigated before timings are compared.
+- On the CPU, iteration counts must be identical across repeats. A difference
+  means the run is not deterministic and has to be investigated before
+  timings are compared.
+- On the GPU, Hypre's setup is not deterministic (parallel, likely atomic,
+  operations). In outer_solver run 20261206_205306, 11 of 16 GPU cases
+  varied between repeats: 0.9-3% in linear iterations with GMRES, up to 12%
+  with BiCGStab. All 40 CPU cases were identical. So GPU results need
+  repeats, and are reported as median and range.
 - Validations may run several cases at once (`JOBS=4`); their timings are not
   used.
 
