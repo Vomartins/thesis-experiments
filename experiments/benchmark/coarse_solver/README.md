@@ -15,8 +15,8 @@ links directly.
 - Hypre BoomerAMG on the accelerator's device, also with `ps0`.
 
 Also varied: the accelerator. Baseline: CPRW, CPU.
-**Dec 2026 campaign scope.** For time, this campaign ran 1 repeat and no
-x20. CPU runs are deterministic, and their timing spread over 3 repeats was
+**Dec 2026 campaign scope.** For time, this campaign ran 1 repeat, and
+x20 ran separately after the campaign (also 1 repeat). CPU runs are deterministic, and their timing spread over 3 repeats was
 0.75% median (2.5% 90th percentile) in outer_solver. GPU runs with Hypre
 are not deterministic (see ../../README.md, Timing), so a single GPU timing
 carries that noise.
@@ -26,7 +26,7 @@ On x20 it does not finish: in run 20261207_050105 (CPU), it had completed 2 of 1
 convergence-failure / timestep-cut messages. ILU0 is too weak a pressure
 solve for 281k cells. In the same run, on the CPU it was 2.3x (msw1), 1.2x
 (ml8s2) and 2.0x (norne) slower than Dune AMG.
-**Decks.** msw1, ml8s2 (8 fishbone multilateral MSWs, see decks/multilateral), norne.
+**Decks.** msw1, ml8s2 (8 fishbone multilateral MSWs, see decks/multilateral), norne, x20.
 **Reported.** As in outer_solver (with 1 repeat in the Dec 2026 campaign).
 
 Replaces `benchmark/hypre` and the Nov 2026 coarse-solver/CPRW runs
