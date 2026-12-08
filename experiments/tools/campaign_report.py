@@ -32,6 +32,7 @@ RUNS = {
     "outer": RES / "benchmark/outer_solver/20261206_205306",
     "coarse_partial": RES / "benchmark/coarse_solver/20261207_050105",
     "coarse": RES / "benchmark/coarse_solver/20261208_022506",
+    "coarse_x20": RES / "benchmark/coarse_solver/20261208_211006",
     "well": RES / "benchmark/well_solver/20261208_002218",
     "convergence": RES / "benchmark/convergence/20261208_031412",
 }
@@ -273,7 +274,7 @@ def info(run, name):
 
 def sec_coarse():
     run = RUNS["coarse"]
-    rows = load(run)
+    rows = load(run) + load(RUNS["coarse_x20"])
     axes = [prec_label, lambda d: COARSE[d["coarse"]], lambda d: flags_label(d["flags"])]
     body = bench_body(rows, axes)
 
@@ -305,8 +306,9 @@ def sec_coarse():
         r"(\texttt{addwells\_rowsum}), and Hypre BoomerAMG on CPU and GPU. Smoother DILU, UMFPACK "
         r"well solve, GMRES(40), tol 0.005. Baseline: CPRW (ParOverILU0 + Dune AMG).",
         "",
-        r"Campaign scope (time budget): 1 repeat, decks msw1, ml8s2 and norne, no ILU0 coarse "
-        r"solve. CPU runs are deterministic and their timing spread is small "
+        r"Campaign scope (time budget): 1 repeat, no ILU0 coarse solve. x20 ran separately "
+        r"after the campaign (\path{" + RUNS["coarse_x20"].name + r"}, same code and "
+        r"configurations). CPU runs are deterministic and their timing spread is small "
         r"(Section~\ref{sec:outer}); a single GPU run carries the GPU Hypre noise.",
         "",
         table(r"Coarse solver, 1 repeat. Fastest simulation time per deck and accelerator in bold.",
@@ -680,8 +682,8 @@ runs' summary files.
            r"\item Benchmarks run one case at a time; validations 4 at a time (their timings are "
            r"not used). Repeats are interleaved and the median is reported.",
            r"\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); "
-           r"coarse\_solver and well\_solver ran 1 repeat without x20, and coarse\_solver without "
-           r"the ILU0 coarse solve.",
+           r"coarse\_solver and well\_solver ran 1 repeat; well\_solver without x20, "
+           r"coarse\_solver without the ILU0 coarse solve and with x20 in a separate run.",
            r"\end{itemize}",
            "",
            r"\paragraph{Columns of the benchmark tables.} Newton and Linear: iterations, with the "

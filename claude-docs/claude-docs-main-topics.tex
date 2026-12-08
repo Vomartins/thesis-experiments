@@ -84,7 +84,7 @@
 \title{The \texttt{system\_cpr} Preconditioner in OPM Flow:\\
        Main Topics from the \texttt{claude-docs} Collection}
 \author{OPM System Solver --- \texttt{opm-syssolver}}
-\date{8 December 2026}
+\date{9 December 2026}
 % -------------------------------------------------------------------
 
 \begin{document}
@@ -1879,31 +1879,36 @@ Simulation time in seconds, 1 repeat, UMFPACK well solve, GMRES(40).
 
 \begin{center}
 \small
-\begin{tabular}{llrrr}
+\begin{tabular}{llrrrr}
 \toprule
-Coarse solve & Acc. & msw1 & ml8s2 & norne \\
+Coarse solve & Acc. & msw1 & ml8s2 & norne & x20 \\
 \midrule
-CPRW (reference) & CPU & 20.1 & 36.0 & \textbf{239.8} \\
-Dune AMG & CPU & 27.9 & 47.7 & 318.4 \\
-Dune AMG, ps0 & CPU & 26.7 & 44.0 & 296.1 \\
-Dune AMG, ps0 + add wells & CPU & 22.8 & \textbf{33.6} & 247.8 \\
-Hypre & CPU & 21.7 & 37.9 & 327.7 \\
-Hypre, ps0 & CPU & \textbf{19.1} & 38.3 & 307.7 \\
-Hypre & GPU & 42.2 & 74.5 & 293.7 \\
-Hypre, ps0 & GPU & 41.3 & 73.6 & 277.8 \\
-ILU0 (no AMG)$^\dagger$ & CPU & 64.0 & 57.1 & 628.1 \\
+CPRW (reference) & CPU & 20.1 & 36.0 & \textbf{239.8} & 210.2 \\
+Dune AMG & CPU & 27.9 & 47.7 & 318.4 & 478.4 \\
+Dune AMG, ps0 & CPU & 26.7 & 44.0 & 296.1 & 451.1 \\
+Dune AMG, ps0 + add wells & CPU & 22.8 & \textbf{33.6} & 247.8 & 337.1 \\
+Hypre & CPU & 21.7 & 37.9 & 327.7 & 344.2 \\
+Hypre, ps0 & CPU & \textbf{19.1} & 38.3 & 307.7 & 332.1 \\
+Hypre & GPU & 42.2 & 74.5 & 293.7 & 184.9 \\
+Hypre, ps0 & GPU & 41.3 & 73.6 & 277.8 & \textbf{169.1} \\
+ILU0 (no AMG)$^\dagger$ & CPU & 64.0 & 57.1 & 628.1 & -- \\
 \bottomrule
 \end{tabular}
 \end{center}
-{\footnotesize $^\dagger$ Run of 7 December; on x20 it completed 2 of 12
-report steps in 18 hours.}
+{\footnotesize x20: separate run of 8 December, same code and configurations.
+$^\dagger$ Run of 7 December; on x20 it completed 2 of 12 report steps in
+18 hours.}
 
 \noindent\textbf{Take-away:}
 \begin{itemize}[nosep]
+  \item On x20, Hypre ps0 on the GPU is the fastest solver: $-20\,\%$
+        against CPRW.  On the CPU, CPRW stays the fastest on x20 (the
+        best System CPR, Hypre ps0, is $+58\,\%$).
   \item The best System CPR variant beats CPRW on msw1 ($-5\,\%$, Hypre ps0)
         and on ml8s2 ($-7\,\%$, Dune AMG ps0 + add wells), but not on norne
         ($+3\,\%$).
-  \item \code{post\_smooth=0} helps Hypre on msw1 and norne.
+  \item \code{post\_smooth=0} helps Hypre on msw1, norne and x20 (x20 GPU:
+        $-9\,\%$, more than the GPU noise of 1--3\,\%).
   \item An ILU0 coarse solve is not viable.
 \end{itemize}
 
@@ -1996,8 +2001,9 @@ SysCPR, BiCGStab+ILU0 & 6.7 & 0.071 & 6.4 & 0.087 \\
 \begin{enumerate}
   \item All four validations pass on the December stack.
   \item The GPU pays off at scale.  On x20 (281k cells), System CPR on the
-        GPU beats CPRW on the CPU by 13\,\%.  Below 50k cells it is slower than
-        CPRW.
+        GPU beats CPRW on the CPU by 13\,\% with the defaults and by
+        20\,\% with Hypre \code{post\_smooth=0}.  Below 50k cells it is
+        slower than CPRW.
   \item On the CPU, CPRW stays faster on norne and x20.  System CPR saves
         iterations, but its Hypre CPU coarse solve makes each iteration
         1.5--3.3$\times$ more expensive.
@@ -2069,8 +2075,11 @@ writing unless stated.
         branched MSWs, \code{ml8s2} and variants) from
         \code{ElyesAhmed/msw-models}; used in the outer, coarse and well
         solver benchmarks.  Well scaling has not been compared on them.
-  \item Complete the December campaign: 3 repeats and x20 for the coarse
-        and well solver benchmarks (cut for time).
+  \item Complete the December campaign: 3 repeats for the coarse and well
+        solver benchmarks, and x20 for the well solver benchmark (cut for
+        time; the coarse solver ran x20 on 8 December).
+  \item Consider \code{post\_smooth=0} as the Hypre default: it was faster
+        on msw1, norne and x20, on CPU and GPU (1 repeat).
   \item Reduce the Hypre CPU cost per iteration (3.3$\times$ CPRW on x20):
         setup reuse, CPU-tuned BoomerAMG parameters.
   \item Investigate the GPU Newton failure on SECTOR01\_MSW1 (day 751).

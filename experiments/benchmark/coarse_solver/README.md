@@ -16,7 +16,7 @@ links directly.
 
 Also varied: the accelerator. Baseline: CPRW, CPU.
 **Dec 2026 campaign scope.** For time, this campaign ran 1 repeat, and
-x20 ran separately after the campaign (also 1 repeat). CPU runs are deterministic, and their timing spread over 3 repeats was
+x20 ran separately after the campaign (run 20261208_211006, also 1 repeat). CPU runs are deterministic, and their timing spread over 3 repeats was
 0.75% median (2.5% 90th percentile) in outer_solver. GPU runs with Hypre
 are not deterministic (see ../../README.md, Timing), so a single GPU timing
 carries that noise.

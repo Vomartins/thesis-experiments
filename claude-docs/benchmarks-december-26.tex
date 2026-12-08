@@ -37,7 +37,7 @@ runs' summary files.
 \item Runner: \texttt{experiments/run.sh}, flow options \path{--enable-ecl-output=false --matrix-add-well-contributions=false --output-extra-convergence-info=steps,iterations,performance --threads-per-process=1}. Configurations are generated from their names (\texttt{experiments/configs/make-configs.sh}): \path{<prec>_<smoother>_<coarse>_<well>_<outer><maxit>[_flags]}; common defaults tol 0.005, GMRES(40), DILU smoother, UMFPACK well solve.
 \item Decks: spe1, nowells, shutall (SPE1 variants), msw1 (SECTOR01 with two long single-branch MSWs), msw3d, ml8s2 (SECTOR01 with 8 fishbone multilateral MSWs, from ElyesAhmed/msw-models@d1464ed), norne, norne2b, x20 (SECTOR01X20, 281\,080 cells).
 \item Benchmarks run one case at a time; validations 4 at a time (their timings are not used). Repeats are interleaved and the median is reported.
-\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat without x20, and coarse\_solver without the ILU0 coarse solve.
+\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat; well\_solver without x20, coarse\_solver without the ILU0 coarse solve and with x20 in a separate run.
 \end{itemize}
 
 \paragraph{Columns of the benchmark tables.} Newton and Linear: iterations, with the wasted ones (in failed time steps, already included in the total) in parentheses; no parentheses means nothing was wasted. LS: linear solve time; Sim.: simulation time (wall time of the time loop); ms/it: linear solve time per linear iteration. All times in seconds.
@@ -48,7 +48,7 @@ runs' summary files.
 \section{Validation: CPU vs GPU}\label{sec:cpugpu}
 \noindent{\footnotesize Run \path{validation/cpu_gpu/20261206_194918}, 2026-12-06 19:49; opm-simulators \texttt{dev/system-cpr@5cb16751c}, opm-syssolver \texttt{main@421cb27}; repeats/jobs 1 / 4.}
 
-The same configuration must give the same time steps, Newton and linear iterations on CPU and GPU. Configuration \texttt{syscpr\_dilu\_ilu0\_umfpack\_gmres40}: the coarse solve is ILU0 because it is the only one that is the same algorithm on both accelerators (Dune AMG has no GPU path, and Hypre builds different hierarchies on host and device; see Section~\ref{sec:cpugpuhypre}). Variants: merged (default), per-well, stage~0. Pass criterion: exit 0, and Newton and linear iterations of CPU and GPU within 5\,\% (\texttt{COMPARE\_TOL}; rounding differs between the backends, up to 3\,\% on the small SPE1 decks).
+The same configuration must give the same time steps, Newton and linear iterations on CPU and GPU. Configuration \texttt{syscpr\_dilu\_ilu0\_umfpack\_gmres40}: the coarse solve is ILU0 because it is the only one that is the same algorithm on both accelerators (Dune AMG has no GPU path, and Hypre builds different hierarchies on host and device; see Section~\ref{sec:cpugpuhypre}). Variants: merged (default), per-well, stage~0. Pass criterion: exit 0, and Newton and linear iterations of CPU and GPU within 5\,\% (\texttt{COMPARE\_TOL}). Rounding differs between the backends: up to 4.6\,\% on the small SPE1 decks (shutall), at most 0.01\,\% on msw1 and norne.
 
 \begin{table}[htbp]
 \centering
@@ -334,7 +334,7 @@ x20 & ILU0, 3 sweeps & BiCGStab(40) & 331 / 332 / 332 & 514 / 504 / 502 & 2.4 & 
 
 Coarse (pressure) solve inside System CPR: Dune AMG (CPU only), with \texttt{ps0} (post\_smooth = 0) and with the wells added to the pressure matrix by row sum (\texttt{addwells\_rowsum}), and Hypre BoomerAMG on CPU and GPU. Smoother DILU, UMFPACK well solve, GMRES(40), tol 0.005. Baseline: CPRW (ParOverILU0 + Dune AMG).
 
-Campaign scope (time budget): 1 repeat, decks msw1, ml8s2 and norne, no ILU0 coarse solve. CPU runs are deterministic and their timing spread is small (Section~\ref{sec:outer}); a single GPU run carries the GPU Hypre noise.
+Campaign scope (time budget): 1 repeat, no ILU0 coarse solve. x20 ran separately after the campaign (\path{20261208_211006}, same code and configurations). CPU runs are deterministic and their timing spread is small (Section~\ref{sec:outer}); a single GPU run carries the GPU Hypre noise.
 
 \begin{table}[htbp]
 \centering
@@ -371,6 +371,15 @@ norne & CPRW & Dune AMG & -- & CPU & 1\,204 (21) & 5\,749 (171) & 94.2 & \textbf
  & SysCPR & Hypre & -- & GPU & 1\,196 & 6\,836 & 153.5 & 293.7 & 22.46 \\
  & SysCPR & Hypre & ps0 & CPU & 1\,203 & 7\,446 & 170.8 & 307.7 & 22.94 \\
  & SysCPR & Hypre & ps0 & GPU & 1\,212 & 7\,466 & 137.0 & \textbf{277.8} & 18.35 \\
+\midrule
+x20 & CPRW & Dune AMG & -- & CPU & 235 & 2\,044 & 124.9 & \textbf{210.2} & 61.12 \\
+ & SysCPR & Dune AMG & -- & CPU & 247 & 2\,952 & 389.3 & 478.4 & 131.88 \\
+ & SysCPR & Dune AMG & ps0 & CPU & 261 & 3\,473 & 359.1 & 451.1 & 103.40 \\
+ & SysCPR & Dune AMG & ps0, addwells, rowsum & CPU & 240 & 2\,855 & 250.8 & 337.1 & 87.86 \\
+ & SysCPR & Hypre & -- & CPU & 225 & 1\,299 & 263.0 & 344.2 & 202.49 \\
+ & SysCPR & Hypre & -- & GPU & 234 & 1\,350 & 98.9 & 184.9 & 73.24 \\
+ & SysCPR & Hypre & ps0 & CPU & 238 & 1\,466 & 246.8 & 332.1 & 168.38 \\
+ & SysCPR & Hypre & ps0 & GPU & 229 & 1\,456 & 87.0 & \textbf{169.1} & 59.77 \\
 \bottomrule
 \end{tabular}
 \end{table}
