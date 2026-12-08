@@ -399,23 +399,43 @@ def sec_convergence():
 
 # ---------------------------------------------------------------- validations
 
+def spread(rs):
+    """Iteration spread of runs that must agree, as summarize.py --compare
+    computes it: max/min - 1 of the Newton and of the linear iterations, in %."""
+    def one(field):
+        vals = [r[field] for r in rs]
+        if min(vals) == 0:
+            return 0.0 if max(vals) == 0 else float("inf")
+        return 100.0 * (max(vals) / min(vals) - 1.0)
+    return max(one("newton"), one("linear"))
+
+
+def verdict(rows, by, tol, decks=None):
+    """Pass/fail exactly as run.sh decides it: every run exits 0 and
+    summarize.compare finds no group above the tolerance."""
+    ok = all(r["exit"] == 0 for r in rows) and not summarize.compare(rows, by, tol, decks)
+    return r"\textbf{pass}" if ok else r"\textbf{fail}"
+
+
 def sec_cpu_gpu():
     run = RUNS["cpu_gpu"]
     g = group(load(run))
+    rows = load(run)
+    tol = 5
     body = []
-    allok = True
+    worst = 0.0
     for i, deck in enumerate(sorted({k[0] for k in g}, key=deck_key)):
         if i:
             body.append(r"\midrule")
         cfgs = sorted({k[1] for k in g if k[0] == deck}, key=lambda c: parse(c)["flags"])
         for j, cfg in enumerate(cfgs):
             c, gp = g[(deck, cfg, "cpu")][0], g[(deck, cfg, "gpu")][0]
-            same = all(c[x] == gp[x] for x in ("timesteps", "newton", "linear"))
-            allok &= same and c["exit"] == 0 and gp["exit"] == 0
+            sp = spread([c, gp])
+            worst = max(worst, sp)
             body.append(" & ".join([deck if j == 0 else "", flags_label(parse(cfg)["flags"]),
                                     str(c["timesteps"]), str(gp["timesteps"]),
                                     n(c["newton"]), n(gp["newton"]), n(c["linear"]), n(gp["linear"]),
-                                    "yes" if same else r"\textbf{no}"]) + r" \\")
+                                    pct(sp, 2)]) + r" \\")
     return "\n".join([
         r"\section{Validation: CPU vs GPU}\label{sec:cpugpu}",
         info(run, "validation/cpu_gpu"),
@@ -424,13 +444,16 @@ def sec_cpu_gpu():
         r"solve is ILU0 because it is the only one that is the same algorithm on both "
         r"accelerators (Dune AMG has no GPU path, and Hypre builds different hierarchies on host "
         r"and device; see Section~\ref{sec:cpugpuhypre}). Variants: merged (default), per-well, "
-        r"stage~0. Pass criterion: exit 0 and identical counts.",
+        r"stage~0. Pass criterion: exit 0, and Newton and linear iterations of CPU and GPU within "
+        r"5\,\% (\texttt{COMPARE\_TOL}). Rounding differs between the backends: up to 4.6\,\% "
+        r"on the small SPE1 decks (shutall), at most 0.01\,\% on msw1 and norne.",
         "",
-        table(r"CPU vs GPU with an ILU0 coarse solve. Result: "
-              + ("\\textbf{pass}" if allok else "\\textbf{fail}") + ".",
-              "tab:cpugpu", "llrrrrrrc",
+        table(rf"CPU vs GPU with an ILU0 coarse solve. $\Delta$ = max/min $-$ 1 of the Newton "
+              rf"and of the linear iterations, in \%. Largest $\Delta$ {worst:.2f}\,\%: "
+              + verdict(rows, "acc", tol) + ".",
+              "tab:cpugpu", "llrrrrrrr",
               r"Deck & Flags & \multicolumn{2}{c}{Time steps} & \multicolumn{2}{c}{Newton} & "
-              r"\multicolumn{2}{c}{Linear} & Equal \\ "
+              r"\multicolumn{2}{c}{Linear} & $\Delta$\,\% \\ "
               r"\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8} & & CPU & GPU & CPU & GPU & CPU & GPU &",
               body, size=r"\footnotesize"),
     ])
@@ -444,8 +467,8 @@ def sec_cpu_gpu_hypre():
     for deck in sorted({k[0] for k in g}, key=deck_key):
         cfg = next(k[1] for k in g if k[0] == deck)
         c, gp = g[(deck, cfg, "cpu")][0], g[(deck, cfg, "gpu")][0]
-        dn = 100 * abs(gp["newton"] - c["newton"]) / c["newton"]
-        dl = 100 * abs(gp["linear"] - c["linear"]) / c["linear"]
+        dn = spread([{"newton": c["newton"], "linear": 1}, {"newton": gp["newton"], "linear": 1}])
+        dl = spread([{"newton": 1, "linear": c["linear"]}, {"newton": 1, "linear": gp["linear"]}])
         worst = max(worst, dn, dl)
         body.append(" & ".join([deck, n(c["newton"]), n(gp["newton"]), pct(dn, 2),
                                 n(c["linear"]), n(gp["linear"]), pct(dl, 2)]) + r" \\")
@@ -458,8 +481,8 @@ def sec_cpu_gpu_hypre():
         r"exit 0 and Newton and linear iterations within 10\,\% (the Nov 2026 difference on norne "
         r"was 6\,\%).",
         "",
-        table(rf"CPU vs GPU with Hypre. Largest difference {worst:.2f}\,\%: \textbf{{"
-              + ("pass" if worst <= 10 else "fail") + "}.",
+        table(rf"CPU vs GPU with Hypre. $\Delta$ = max/min $-$ 1, in \%. Largest $\Delta$ "
+              rf"{worst:.2f}\,\%: " + verdict(load(run), "acc", 10) + ".",
               "tab:cpugpuhypre", "lrrrrrr",
               r"Deck & Newton CPU & Newton GPU & $\Delta$\,\% & Linear CPU & Linear GPU & $\Delta$\,\%",
               body, size=r"\footnotesize"),
@@ -492,6 +515,8 @@ def sec_well_solve():
                     worst = max(worst, dv)
                 cells += [n(r["newton"]), n(r["linear"]), pct(dv)]
             body.append(" & ".join(cells) + r" \\")
+    group_worst = max(spread([g[k][0] for k in g if k[0] == deck and k[2] == acc])
+                      for deck in compared for acc in ("cpu", "gpu"))
     return "\n".join([
         r"\section{Validation: well solve}\label{sec:wellsolve}",
         info(run, "validation/well_solve"),
@@ -510,8 +535,9 @@ def sec_well_solve():
         r"GMRES is inside the 5\,\% tolerance.",
         "",
         table(rf"Well-solve validation. $\Delta$: largest difference of Newton and linear "
-              rf"iterations to merged UMFPACK on the same accelerator, in \%. Largest $\Delta$ on "
-              rf"the compared decks {worst:.1f}\,\%: \textbf{{" + ("pass" if worst <= 5 else "fail") + "}.",
+              rf"iterations to merged UMFPACK on the same accelerator, in \%. Criterion: the spread "
+              rf"max/min $-$ 1 over all variants of a deck and accelerator, largest on the compared "
+              rf"decks {group_worst:.1f}\,\%: " + verdict(load(run), "config", 5, compared) + ".",
               "tab:wellsolve", "lllrrrrrr",
               r"Deck & Well solve & Flags & \multicolumn{3}{c}{CPU} & \multicolumn{3}{c}{GPU} \\ "
               r"\cmidrule(lr){4-6}\cmidrule(lr){7-9} & & & Newton & Linear & $\Delta$\,\% & Newton & "

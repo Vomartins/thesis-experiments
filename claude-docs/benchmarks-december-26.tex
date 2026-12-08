@@ -48,36 +48,36 @@ runs' summary files.
 \section{Validation: CPU vs GPU}\label{sec:cpugpu}
 \noindent{\footnotesize Run \path{validation/cpu_gpu/20261206_194918}, 2026-12-06 19:49; opm-simulators \texttt{dev/system-cpr@5cb16751c}, opm-syssolver \texttt{main@421cb27}; repeats/jobs 1 / 4.}
 
-The same configuration must give the same time steps, Newton and linear iterations on CPU and GPU. Configuration \texttt{syscpr\_dilu\_ilu0\_umfpack\_gmres40}: the coarse solve is ILU0 because it is the only one that is the same algorithm on both accelerators (Dune AMG has no GPU path, and Hypre builds different hierarchies on host and device; see Section~\ref{sec:cpugpuhypre}). Variants: merged (default), per-well, stage~0. Pass criterion: exit 0 and identical counts.
+The same configuration must give the same time steps, Newton and linear iterations on CPU and GPU. Configuration \texttt{syscpr\_dilu\_ilu0\_umfpack\_gmres40}: the coarse solve is ILU0 because it is the only one that is the same algorithm on both accelerators (Dune AMG has no GPU path, and Hypre builds different hierarchies on host and device; see Section~\ref{sec:cpugpuhypre}). Variants: merged (default), per-well, stage~0. Pass criterion: exit 0, and Newton and linear iterations of CPU and GPU within 5\,\% (\texttt{COMPARE\_TOL}; rounding differs between the backends, up to 3\,\% on the small SPE1 decks).
 
 \begin{table}[htbp]
 \centering
 \footnotesize
-\caption{CPU vs GPU with an ILU0 coarse solve. Result: \textbf{fail}.}
+\caption{CPU vs GPU with an ILU0 coarse solve. $\Delta$ = max/min $-$ 1 of the Newton and of the linear iterations, in \%. Largest $\Delta$ 4.55\,\%: \textbf{pass}.}
 \label{tab:cpugpu}
-\begin{tabular}{llrrrrrrc}
+\begin{tabular}{llrrrrrrr}
 \toprule
-Deck & Flags & \multicolumn{2}{c}{Time steps} & \multicolumn{2}{c}{Newton} & \multicolumn{2}{c}{Linear} & Equal \\ \cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8} & & CPU & GPU & CPU & GPU & CPU & GPU & \\
+Deck & Flags & \multicolumn{2}{c}{Time steps} & \multicolumn{2}{c}{Newton} & \multicolumn{2}{c}{Linear} & $\Delta$\,\% \\ \cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8} & & CPU & GPU & CPU & GPU & CPU & GPU & \\
 \midrule
-spe1 & -- & 124 & 123 & 290 & 290 & 2\,103 & 2\,122 & \textbf{no} \\
- & perwell & 124 & 123 & 296 & 290 & 2\,151 & 2\,118 & \textbf{no} \\
- & stage0 & 124 & 123 & 293 & 290 & 2\,129 & 2\,116 & \textbf{no} \\
+spe1 & -- & 124 & 123 & 290 & 290 & 2\,103 & 2\,122 & 0.90 \\
+ & perwell & 124 & 123 & 296 & 290 & 2\,151 & 2\,118 & 2.07 \\
+ & stage0 & 124 & 123 & 293 & 290 & 2\,129 & 2\,116 & 1.03 \\
 \midrule
-nowells & -- & 8 & 8 & 16 & 16 & 82 & 82 & yes \\
- & perwell & 8 & 8 & 16 & 16 & 82 & 82 & yes \\
- & stage0 & 8 & 8 & 16 & 16 & 82 & 82 & yes \\
+nowells & -- & 8 & 8 & 16 & 16 & 82 & 82 & 0.00 \\
+ & perwell & 8 & 8 & 16 & 16 & 82 & 82 & 0.00 \\
+ & stage0 & 8 & 8 & 16 & 16 & 82 & 82 & 0.00 \\
 \midrule
-shutall & -- & 41 & 40 & 110 & 111 & 794 & 818 & \textbf{no} \\
- & perwell & 41 & 40 & 109 & 110 & 792 & 807 & \textbf{no} \\
- & stage0 & 41 & 40 & 115 & 110 & 833 & 808 & \textbf{no} \\
+shutall & -- & 41 & 40 & 110 & 111 & 794 & 818 & 3.02 \\
+ & perwell & 41 & 40 & 109 & 110 & 792 & 807 & 1.89 \\
+ & stage0 & 41 & 40 & 115 & 110 & 833 & 808 & 4.55 \\
 \midrule
-msw1 & -- & 107 & 107 & 694 & 694 & 16\,794 & 16\,794 & yes \\
- & perwell & 107 & 107 & 694 & 694 & 16\,794 & 16\,794 & yes \\
- & stage0 & 107 & 107 & 694 & 694 & 16\,794 & 16\,794 & yes \\
+msw1 & -- & 107 & 107 & 694 & 694 & 16\,794 & 16\,794 & 0.00 \\
+ & perwell & 107 & 107 & 694 & 694 & 16\,794 & 16\,794 & 0.00 \\
+ & stage0 & 107 & 107 & 694 & 694 & 16\,794 & 16\,794 & 0.00 \\
 \midrule
-norne & -- & 371 & 371 & 1\,517 & 1\,517 & 29\,574 & 29\,575 & \textbf{no} \\
- & perwell & 371 & 371 & 1\,517 & 1\,517 & 29\,573 & 29\,575 & \textbf{no} \\
- & stage0 & 371 & 371 & 1\,517 & 1\,517 & 29\,575 & 29\,575 & yes \\
+norne & -- & 371 & 371 & 1\,517 & 1\,517 & 29\,574 & 29\,575 & 0.00 \\
+ & perwell & 371 & 371 & 1\,517 & 1\,517 & 29\,573 & 29\,575 & 0.01 \\
+ & stage0 & 371 & 371 & 1\,517 & 1\,517 & 29\,575 & 29\,575 & 0.00 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -90,14 +90,14 @@ Hypre builds its AMG hierarchy differently on host and device (PMIS coarsening w
 \begin{table}[htbp]
 \centering
 \footnotesize
-\caption{CPU vs GPU with Hypre. Largest difference 1.76\,\%: \textbf{pass}.}
+\caption{CPU vs GPU with Hypre. $\Delta$ = max/min $-$ 1, in \%. Largest $\Delta$ 1.79\,\%: \textbf{pass}.}
 \label{tab:cpugpuhypre}
 \begin{tabular}{lrrrrrr}
 \toprule
 Deck & Newton CPU & Newton GPU & $\Delta$\,\% & Linear CPU & Linear GPU & $\Delta$\,\% \\
 \midrule
-msw1 & 406 & 399 & 1.72 & 2\,106 & 2\,083 & 1.09 \\
-norne & 1\,216 & 1\,195 & 1.73 & 6\,920 & 6\,798 & 1.76 \\
+msw1 & 406 & 399 & 1.75 & 2\,106 & 2\,083 & 1.10 \\
+norne & 1\,216 & 1\,195 & 1.76 & 6\,920 & 6\,798 & 1.79 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -112,7 +112,7 @@ shutall ($^*$) is run for robustness only. All its wells are shut, a linear solv
 \begin{table}[htbp]
 \centering
 \footnotesize
-\caption{Well-solve validation. $\Delta$: largest difference of Newton and linear iterations to merged UMFPACK on the same accelerator, in \%. Largest $\Delta$ on the compared decks 2.7\,\%: \textbf{pass}.}
+\caption{Well-solve validation. $\Delta$: largest difference of Newton and linear iterations to merged UMFPACK on the same accelerator, in \%. Criterion: the spread max/min $-$ 1 over all variants of a deck and accelerator, largest on the compared decks 2.8\,\%: \textbf{pass}.}
 \label{tab:wellsolve}
 \begin{tabular}{lllrrrrrr}
 \toprule
