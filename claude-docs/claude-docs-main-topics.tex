@@ -1,8 +1,8 @@
 % claude-docs-main-topics.tex
-% Consolidated summary of the documents in claude-docs/ (April--November
+% Consolidated summary of the documents in claude-docs/ (April--December
 % 2026): OPM Flow background, the system_cpr preconditioner, its CPU and
 % GPU implementations, Hypre on the AMD W7900, well scaling, and the
-% November 2026 benchmarks.  Where older documents disagree with newer
+% November and December 2026 benchmarks.  Where older documents disagree with newer
 % ones, the newer (code-checked) version is used and the difference noted.
 % Part of the opm-syssolver research extension.
 
@@ -84,15 +84,15 @@
 \title{The \texttt{system\_cpr} Preconditioner in OPM Flow:\\
        Main Topics from the \texttt{claude-docs} Collection}
 \author{OPM System Solver --- \texttt{opm-syssolver}}
-\date{2 December 2026}
+\date{8 December 2026}
 % -------------------------------------------------------------------
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-This document collects the main results of the eighteen technical notes in
-\texttt{claude-docs/}, written between April and November 2026.  It covers
+This document collects the main results of the twenty technical notes in
+\texttt{claude-docs/}, written between April and December 2026.  It covers
 the mathematical background of OPM Flow (black-oil equations,
 finite-volume discretization, Newton, the coupled reservoir--well system and
 the ways well contributions reach the linear solver, and the simulation
@@ -102,8 +102,9 @@ its CPRW variant, the CPU implementation that is upstream since PR~\#7111,
 the GPU backend in the PR branch \texttt{pr/gpu-system-solver} and a
 device well solve by block cyclic reduction, the Hypre
 BoomerAMG problems on the AMD Radeon PRO W7900 and their fixes, scaling of
-the well equations, and the November 2026 benchmarks against OPM's default
-CPRW solver.  Where an older note disagrees with a newer one, this document
+the well equations, the November 2026 benchmarks against OPM's default
+CPRW solver, and the validations and benchmarks of the December 2026
+campaign.  Where an older note disagrees with a newer one, this document
 follows the newer note, which was checked against the code, and says so.
 Section~\ref{sec:sources} lists the source notes and which of them are
 superseded.
@@ -351,6 +352,55 @@ steps runs adaptive substeps, each solved with Newton's method.
 \caption{Workflow of one OPM Flow run, from the input deck to the linear
   solve.  Paths (a)--(c) are described in Section~\ref{sec:wellcontrib}.}
 \label{fig:workflow}
+\end{figure}
+
+Figure~\ref{fig:workflow-simple} is the same workflow with the block titles
+only, for slides.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm and 10mm,
+  box/.style={draw, rounded corners=2pt, align=center, text width=2.9cm,
+              minimum height=11mm, inner sep=4pt, font=\small},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lbl/.style={font=\small, above},
+]
+\node[box] (deck) {\textbf{Deck}};
+\node[box, right=of deck] (grid) {\textbf{Grid and\\static data}};
+\node[box, right=of grid] (time) {\textbf{Time loop}};
+\node[box, right=of time] (out) {\textbf{Output}};
+\node[box, below=14mm of time] (wpre) {(1) \textbf{Well\\pre-solve}};
+\node[box, below=of wpre] (asm) {(2) \textbf{Reservoir\\assembly}};
+\node[box, below=of asm] (wasm) {(3) \textbf{Well\\assembly}};
+\node[box, below=of wasm] (conv) {(4) \textbf{Convergence\\check}};
+\node[box, left=of conv, fill=blue!5] (lin) {(5) \textbf{Linear\\solve}};
+\node[box, left=of wasm] (rec) {(6) \textbf{Well\\recovery}};
+\node[box, left=of asm] (upd) {(7) \textbf{Update}};
+\begin{scope}[on background layer]
+  \node[draw, dashed, rounded corners=4pt, fit=(wpre)(conv)(lin)(upd),
+        inner sep=7pt, label={[font=\small\itshape, anchor=south west]north
+        west:Newton iteration}] (newton) {};
+\end{scope}
+\node[box, right=of conv] (acc) {\textbf{Converged}};
+\draw[arr] (deck) -- (grid);
+\draw[arr] (grid) -- (time);
+\draw[arr] (time) -- (out);
+\draw[arr] (time) -- (wpre);
+\draw[arr] (wpre) -- (asm);
+\draw[arr] (asm) -- (wasm);
+\draw[arr] (wasm) -- (conv);
+\draw[arr] (conv) -- node[lbl] {no} (lin);
+\draw[arr] (lin) -- (rec);
+\draw[arr] (rec) -- (upd);
+\draw[arr] (upd.north) |- (wpre.west);
+\draw[arr] (conv) -- node[lbl] {yes} (acc);
+\draw[arr] (acc.north) |- ([xshift=10mm, yshift=-4mm]time.south)
+  -- ([xshift=10mm]time.south);
+\end{tikzpicture}
+\caption{Simplified OPM Flow workflow (titles only) of
+  Figure~\ref{fig:workflow}.}
+\label{fig:workflow-simple}
 \end{figure}
 
 \begin{itemize}
@@ -1485,6 +1535,8 @@ Base \code{system\_cpr} configuration: BiCGStab(20), DILU reservoir smoother
 (loopsolver, 1 it.), CPR with TrueIMPES and \code{post\_smooth=1}, coarse
 solver ILU0 or Hypre BoomerAMG (GPU parameters), UMFPACK well solver.
 ``ms/it'' is (linear solve $-$ setup) / linear iterations.
+Section~\ref{sec:benchdec} repeats and extends these measurements on the
+December stack, with the common defaults GMRES(40) and tol 0.005.
 
 \subsection{SECTOR01\_MSW1 (14k cells, multisegment wells, ILU0 coarse)}
 
@@ -1681,6 +1733,282 @@ variants and the maxiter-20 Norne runs show the same pattern.
 \end{enumerate}
 
 % ===================================================================
+\section{Validations and Benchmarks, December 2026}
+\label{sec:benchdec}
+% ===================================================================
+
+Campaign of 6--8 December 2026, after the reorganization of the experiments
+(one source stack, generated configs, one runner; see
+\code{numerical-experiments-tutorial.tex}).  Full tables, run IDs and commits
+are in \code{benchmarks-december-26.tex}.  Each subsection below is meant to
+be one slide: a short table and its take-away.
+
+\subsection{Setup}
+
+\begin{itemize}[nosep]
+  \item Code: \code{dev/system-cpr@5cb16751c} (GPU system solver + per-well
+        solve + device well solve + stage~0), Release, Hypre 2.32 wave32.
+  \item Machine: AMD Ryzen~9 7900, AMD Radeon PRO W7900; one process, one
+        thread.
+  \item Defaults: GMRES(40), tol 0.005, DILU smoother, Hypre coarse solve,
+        UMFPACK well solve.  Baseline: CPRW (ParOverILU0 + Dune AMG).
+  \item Timing: median of 3 interleaved repeats (outer solver), 1 repeat
+        elsewhere.  CPU repeat spread: median 0.75\,\%.
+\end{itemize}
+
+\begin{center}
+\small
+\begin{tabular}{lrl}
+\toprule
+Deck & Cells & Wells \\
+\midrule
+msw1 (SECTOR01\_MSW1) & 14\,054 & 2 long single-branch MSWs \\
+ml8s2 (SECTOR01\_ML8\_S2) & 14\,054 & 8 fishbone MSWs (branched) \\
+norne (NORNE\_ATW2013) & 44\,431 & standard wells \\
+x20 (SECTOR01X20\_MSW2) & 281\,080 & 2 long single-branch MSWs \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Validations: all pass}
+
+\begin{center}
+\small
+\begin{tabular}{llll}
+\toprule
+Check & Criterion & Worst case & Result \\
+\midrule
+CPU = GPU (ILU0 coarse) & its within 5\,\% & 4.6\,\% (shutall); 0.01\,\% (norne) & pass \\
+CPU $\approx$ GPU (Hypre) & its within 10\,\% & 1.8\,\% & pass \\
+Well-solve variants agree & its within 5\,\% & 2.8\,\% & pass \\
+Same physics as CPRW & cumulatives within 0.1\,\% & 0.05\,\% & pass \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Take-away:} the GPU backend and every well-solve variant compute the
+same thing, and System CPR reproduces CPRW's production.
+
+\subsection{System CPR against CPRW}
+
+Simulation time in seconds, GMRES(40), median of 3.
+
+\begin{center}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Deck & CPRW CPU & SysCPR CPU & SysCPR GPU & GPU / CPRW \\
+\midrule
+msw1 (14k) & \textbf{20.0} & 21.7 & 41.9 & 2.10 \\
+ml8s2 (14k) & \textbf{36.0} & 38.0 & 74.7 & 2.08 \\
+norne (44k) & \textbf{240.1} & 328.4 & 295.1 & 1.23 \\
+x20 (281k) & 210.5 & 349.7 & \textbf{183.7} & 0.87 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Take-away:} on x20 System CPR on the GPU is the fastest solver,
+13\,\% faster than CPRW and 1.9$\times$ faster than itself on the CPU.  On
+the 14k-cell decks the GPU is 2$\times$ slower.
+
+\subsection{Where the CPU time goes}
+
+\begin{center}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+ & \multicolumn{2}{c}{Linear its} & \multicolumn{3}{c}{ms per linear it} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-6}
+Deck & CPRW & SysCPR & CPRW & SysCPR CPU & SysCPR GPU \\
+\midrule
+msw1 & 2\,176 & 2\,106 & 4.9 & 7.2 & 17.1 \\
+ml8s2 & 4\,540 & 4\,123 & 4.5 & 6.6 & 14.9 \\
+norne & 5\,749 & 6\,920 & 16.3 & 27.8 & 22.5 \\
+x20 & 2\,044 & 1\,299 & 61.5 & 205.5 & 73.1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Take-away:} System CPR needs fewer iterations on the MSW decks (x20:
+$-36\,\%$), but on the CPU each iteration costs 1.5--3.3$\times$ more.  The
+cost is the Hypre CPU coarse solve, not the iteration count.
+
+\subsection{Outer solver}
+
+System CPR with UMFPACK well solve, simulation time in seconds, median of 3.
+
+\begin{center}
+\small
+\begin{tabular}{llrrrr}
+\toprule
+Outer & Acc. & msw1 & ml8s2 & norne & x20 \\
+\midrule
+GMRES(40) & CPU & 21.7 & 38.0 & \textbf{328.4} & \textbf{349.7} \\
+FGMRES(40) & CPU & \textbf{21.3} & 38.8 & 351.7 & 377.1 \\
+BiCGStab(40) & CPU & 22.2 & 40.2 & 361.9 & 365.6 \\
+\midrule
+GMRES(40) & GPU & \textbf{41.9} & 74.7 & \textbf{295.1} & \textbf{183.7} \\
+BiCGStab(40) & GPU & 47.7 & \textbf{74.2} & 329.6 & 221.5 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Take-away:} GMRES(40) is fastest, or within noise of the fastest,
+everywhere.  BiCGStab needs fewer linear iterations but more Newton
+iterations.  FGMRES has no GPU version and is only needed for a Krylov well
+solve.
+
+\subsection{GPU runs are not reproducible}
+
+Linear iterations across 3 repeats of the same case.
+
+\begin{center}
+\small
+\begin{tabular}{llrrr}
+\toprule
+Acc. & Outer & Cases & Cases that vary & Spread of linear its \\
+\midrule
+CPU & all & 40 & 0 & 0 \\
+GPU & GMRES(40) & 8 & 3 & 0.9--3.0\,\% \\
+GPU & BiCGStab(40) & 8 & 8 & 0.3--11.9\,\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Take-away:} the CPU is deterministic.  GPU Hypre is not, so GPU
+results need repeats, and BiCGStab amplifies the noise.
+
+\subsection{Coarse solver}
+
+Simulation time in seconds, 1 repeat, UMFPACK well solve, GMRES(40).
+
+\begin{center}
+\small
+\begin{tabular}{llrrr}
+\toprule
+Coarse solve & Acc. & msw1 & ml8s2 & norne \\
+\midrule
+CPRW (reference) & CPU & 20.1 & 36.0 & \textbf{239.8} \\
+Dune AMG & CPU & 27.9 & 47.7 & 318.4 \\
+Dune AMG, ps0 & CPU & 26.7 & 44.0 & 296.1 \\
+Dune AMG, ps0 + add wells & CPU & 22.8 & \textbf{33.6} & 247.8 \\
+Hypre & CPU & 21.7 & 37.9 & 327.7 \\
+Hypre, ps0 & CPU & \textbf{19.1} & 38.3 & 307.7 \\
+Hypre & GPU & 42.2 & 74.5 & 293.7 \\
+Hypre, ps0 & GPU & 41.3 & 73.6 & 277.8 \\
+ILU0 (no AMG)$^\dagger$ & CPU & 64.0 & 57.1 & 628.1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+{\footnotesize $^\dagger$ Run of 7 December; on x20 it completed 2 of 12
+report steps in 18 hours.}
+
+\noindent\textbf{Take-away:}
+\begin{itemize}[nosep]
+  \item The best System CPR variant beats CPRW on msw1 ($-5\,\%$, Hypre ps0)
+        and on ml8s2 ($-7\,\%$, Dune AMG ps0 + add wells), but not on norne
+        ($+3\,\%$).
+  \item \code{post\_smooth=0} helps Hypre on msw1 and norne.
+  \item An ILU0 coarse solve is not viable.
+\end{itemize}
+
+\subsection{Well solver}
+
+Simulation time in seconds, 1 repeat, Hypre coarse solve, GMRES(40).
+
+\begin{center}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{msw1} & \multicolumn{2}{c}{ml8s2 (branched)} & \multicolumn{2}{c}{norne} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Well solve & CPU & GPU & CPU & GPU & CPU & GPU \\
+\midrule
+UMFPACK & 21.7 & 42.2 & \textbf{37.6} & \textbf{74.1} & 328.4 & 292.0 \\
+Cyclic reduction & -- & \textbf{41.6} & -- & 74.2 & -- & \textbf{291.2} \\
+ILU0, 1 application & \textbf{21.4} & 42.8 & 44.2 & 77.1 & \textbf{326.3} & 294.9 \\
+ILU0, 3 sweeps & 21.4 & 44.9 & 38.1 & 78.8 & 328.9 & 296.6 \\
+ILU0, 10 sweeps & 21.5 & 45.2 & 39.1 & 86.4 & 329.4 & 292.3 \\
+ILU0, 20 sweeps & 21.5 & 45.2 & 37.7 & 108.2 & 329.3 & 301.1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Take-away:}
+\begin{itemize}[nosep]
+  \item On the CPU the well solve's cost does not show.
+  \item On the GPU, cyclic reduction and UMFPACK are the fastest.
+  \item On the branched ml8s2 wells:
+        \begin{itemize}[nosep]
+          \item ILU0 is inexact; one application costs 30\,\% more linear
+                iterations on the CPU;
+          \item cyclic reduction falls back to host UMFPACK;
+          \item 20 GPU sweeps cost 46\,\%.
+        \end{itemize}
+\end{itemize}
+
+\subsection{Per-well solve and stage~0}
+
+Change of the simulation time against the merged solve without stage~0, in \%.
+
+\begin{center}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{msw1} & \multicolumn{2}{c}{ml8s2} & \multicolumn{2}{c}{norne} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Variant & CPU & GPU & CPU & GPU & CPU & GPU \\
+\midrule
+Per-well, UMFPACK & $-0.1$ & $+0.1$ & $+1.1$ & $+1.3$ & $+0.9$ & $-0.9$ \\
+Stage 0, UMFPACK & $+0.1$ & $-0.4$ & $+1.7$ & $+1.5$ & $+0.3$ & $+0.4$ \\
+Stage 0, ILU0 3 sweeps & $+0.6$ & $+3.0$ & $-1.3$ & $+26.7$ & $-1.4$ & $-0.2$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Take-away:} the per-well solve adds no measurable cost (within
+$\pm$1.3\,\%), so threaded or batched well solves can start from it.  Stage~0 gives no gain, and with an inexact well solve on
+branched wells (GPU) it costs 27\,\%.
+
+\subsection{Convergence rate}
+
+Tolerance $10^{-6}$, GMRES(100) (FGMRES(100) for the Krylov well solve), CPU.
+$\bar\rho$: geometric mean over all linear solves of
+$(\|r_k\|/\|r_0\|)^{1/k}$.
+
+\begin{center}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{msw1} & \multicolumn{2}{c}{msw3d} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Preconditioner & its/solve & $\bar\rho$ & its/solve & $\bar\rho$ \\
+\midrule
+CPRW & 13.3 & 0.331 & 5.7 & 0.061 \\
+SysCPR, UMFPACK & 10.1 & 0.227 & 7.2 & 0.112 \\
+SysCPR, ILU0 3 sweeps & 10.1 & 0.227 & 7.2 & 0.112 \\
+SysCPR, BiCGStab+ILU0 & 6.7 & 0.071 & 6.4 & 0.087 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Take-away:}
+\begin{itemize}[nosep]
+  \item On msw1, System CPR converges faster per iteration than CPRW
+        ($\bar\rho$ 0.23 vs 0.33); on msw3d CPRW does.
+  \item 3 ILU0 sweeps converge exactly like UMFPACK on single-branch wells.
+\end{itemize}
+
+\subsection{Conclusions}
+
+\begin{enumerate}
+  \item All four validations pass on the December stack.
+  \item The GPU pays off at scale.  On x20 (281k cells), System CPR on the
+        GPU beats CPRW on the CPU by 13\,\%.  Below 50k cells it is slower than
+        CPRW.
+  \item On the CPU, CPRW stays faster on norne and x20.  System CPR saves
+        iterations, but its Hypre CPU coarse solve makes each iteration
+        1.5--3.3$\times$ more expensive.
+  \item GMRES(40) is the outer solver to use.  UMFPACK or cyclic reduction
+        is the well solve, and the per-well solve has no overhead.
+  \item Stage~0 gives no gain (confirms November).
+  \item GPU Hypre is not deterministic (1--3\,\% with GMRES), so GPU
+        timings need repeats.
+\end{enumerate}
+
+% ===================================================================
 \section{Open Items}
 \label{sec:open}
 % ===================================================================
@@ -1724,8 +2052,10 @@ writing unless stated.
                 (\code{38c40c397}) on its own.
         \end{itemize}
   \item MPI support; a CUDA build and test.
-  \item Repeat an identical GPU run to settle whether Hypre GPU setup is
-        reproducible.
+  \item \emph{Settled (December 2026):} Hypre on the GPU is not
+        reproducible; repeats of a GPU case vary by 0.9--3\,\% in linear
+        iterations with GMRES, up to 12\,\% with BiCGStab
+        (Section~\ref{sec:benchdec}).
 \end{itemize}
 
 \paragraph{Hypre and test cases.}
@@ -1735,8 +2065,14 @@ writing unless stated.
         memory, OpenMP link flag).
   \item Repeat the June smoother and \code{SetChebyEigEst} tests with the
         wave32 build.
-  \item Find or build a deck with branched multisegment wells to compare
-        well solvers and well scaling.
+  \item \emph{Done (December 2026):} fishbone multilateral decks (8
+        branched MSWs, \code{ml8s2} and variants) from
+        \code{ElyesAhmed/msw-models}; used in the outer, coarse and well
+        solver benchmarks.  Well scaling has not been compared on them.
+  \item Complete the December campaign: 3 repeats and x20 for the coarse
+        and well solver benchmarks (cut for time).
+  \item Reduce the Hypre CPU cost per iteration (3.3$\times$ CPRW on x20):
+        setup reuse, CPU-tuned BoomerAMG parameters.
   \item Investigate the GPU Newton failure on SECTOR01\_MSW1 (day 751).
 \end{itemize}
 
@@ -1775,6 +2111,10 @@ writing unless stated.
   \item[November 2026] Hypre wave32/unified-memory fixes; CPU
     implementation note against upstream; Krylov/discretization
     verification; stage-0 and outer-solver benchmarks.
+  \item[December 2026] Experiments reorganized (integration branch
+    \code{dev/system-cpr}, generated configs, one runner, validation vs
+    benchmark); multilateral decks added; first full campaign
+    (Section~\ref{sec:benchdec}).
 \end{description}
 
 % ===================================================================
@@ -1789,8 +2129,10 @@ writing unless stated.
 File & Date & Status \\
 \midrule
 \endhead
+\code{benchmarks-december-26.tex} & Dec 2026 & current validations and benchmarks (generated by \code{experiments/tools/campaign\_report.py}) \\
+\code{numerical-experiments-tutorial.tex} & Dec 2026 & how to reproduce campaigns and single experiments \\
 \code{system\_cpr\_cpu\_implementation.tex} & Nov 2026 & current reference for algorithm and CPU code \\
-\code{system\_cpr\_stage0\_outer\_solver\_benchmarks.tex} & Nov 2026 & current benchmarks \\
+\code{system\_cpr\_stage0\_outer\_solver\_benchmarks.tex} & Nov 2026 & earlier benchmarks (other defaults); see Dec 2026 \\
 \code{gpu\_system\_cpr\_backend\_unification.tex} & Nov 2026 & current reference for the GPU PR \\
 \code{gpu\_hypre\_wave32\_unified\_memory.tex} & Nov 2026 & current; supersedes the June Hypre note \\
 \code{krylov\_preconditioning\_side\_and\_discretization.tex} & Nov 2026 & verified against sources and papers \\
