@@ -20,15 +20,15 @@ implementation is fastest on CPU and GPU?
 
 **Not run.** cr on the CPU; on the GPU, per-well with a device well solve.
 **Decks.** msw1 (two long single-branch MSWs), ml8s2 (8 fishbone multilateral
-MSWs, see decks/multilateral), norne. x20 is left out in the Dec 2026
-campaign.
+MSWs, see decks/multilateral), norne, x20.
 On ml8s2 the wells are branched:
 - ILU0 is not exact there, so `p2ioilu0` and the ILU0 sweeps may change the
   outer iterations. That cost is part of what is measured.
 - `cr` does not support branched wells and falls back to host UMFPACK
   (`startHostWellFallback`), so its ml8s2 rows measure that fallback.
-**Dec 2026 campaign scope.** For time, this campaign ran 1 repeat and no
-x20. CPU runs are deterministic, and their timing spread over 3 repeats was
+**Dec 2026 campaign scope.** For time, this campaign ran 1 repeat, and
+x20 ran separately after the campaign (run 20261209_004109, also 1 repeat).
+CPU runs are deterministic, and their timing spread over 3 repeats was
 0.75% median (2.5% 90th percentile) in outer_solver. GPU runs with Hypre
 are not deterministic (see ../../README.md, Timing), so a single GPU timing
 carries that noise.

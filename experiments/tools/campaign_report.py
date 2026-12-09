@@ -34,6 +34,7 @@ RUNS = {
     "coarse": RES / "benchmark/coarse_solver/20261208_022506",
     "coarse_x20": RES / "benchmark/coarse_solver/20261208_211006",
     "well": RES / "benchmark/well_solver/20261208_002218",
+    "well_x20": RES / "benchmark/well_solver/20261209_004109",
     "convergence": RES / "benchmark/convergence/20261208_031412",
 }
 
@@ -332,7 +333,7 @@ def sec_coarse():
 
 def sec_well():
     run = RUNS["well"]
-    rows = load(run)
+    rows = load(run) + load(RUNS["well_x20"])
     axes = [lambda d: WELL[d["well"]], lambda d: flags_label(d["flags"])]
     body = bench_body(rows, axes)
     return "\n".join([
@@ -343,7 +344,8 @@ def sec_well():
         r"stage~0 (leading well solve) on/off. Smoother DILU, coarse solve Hypre, GMRES(40), "
         r"tol 0.005.",
         "",
-        r"Campaign scope: 1 repeat, no x20. Not run: cyclic reduction on the CPU, per-well with a "
+        r"Campaign scope: 1 repeat. x20 ran separately after the campaign (\path{"
+        + RUNS["well_x20"].name + r"}, same code and configurations). Not run: cyclic reduction on the CPU, per-well with a "
         r"device well solve on the GPU. ml8s2 has branched (fishbone) wells: ILU0 is not exact "
         r"there, and cyclic reduction falls back to host UMFPACK.",
         "",
@@ -682,8 +684,8 @@ runs' summary files.
            r"\item Benchmarks run one case at a time; validations 4 at a time (their timings are "
            r"not used). Repeats are interleaved and the median is reported.",
            r"\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); "
-           r"coarse\_solver and well\_solver ran 1 repeat; well\_solver without x20, "
-           r"coarse\_solver without the ILU0 coarse solve and with x20 in a separate run.",
+           r"coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and "
+           r"coarse\_solver without the ILU0 coarse solve.",
            r"\end{itemize}",
            "",
            r"\paragraph{Columns of the benchmark tables.} Newton and Linear: iterations, with the "

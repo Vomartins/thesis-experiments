@@ -37,7 +37,7 @@ runs' summary files.
 \item Runner: \texttt{experiments/run.sh}, flow options \path{--enable-ecl-output=false --matrix-add-well-contributions=false --output-extra-convergence-info=steps,iterations,performance --threads-per-process=1}. Configurations are generated from their names (\texttt{experiments/configs/make-configs.sh}): \path{<prec>_<smoother>_<coarse>_<well>_<outer><maxit>[_flags]}; common defaults tol 0.005, GMRES(40), DILU smoother, UMFPACK well solve.
 \item Decks: spe1, nowells, shutall (SPE1 variants), msw1 (SECTOR01 with two long single-branch MSWs), msw3d, ml8s2 (SECTOR01 with 8 fishbone multilateral MSWs, from ElyesAhmed/msw-models@d1464ed), norne, norne2b, x20 (SECTOR01X20, 281\,080 cells).
 \item Benchmarks run one case at a time; validations 4 at a time (their timings are not used). Repeats are interleaved and the median is reported.
-\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat; well\_solver without x20, coarse\_solver without the ILU0 coarse solve and with x20 in a separate run.
+\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and coarse\_solver without the ILU0 coarse solve.
 \end{itemize}
 
 \paragraph{Columns of the benchmark tables.} Newton and Linear: iterations, with the wasted ones (in failed time steps, already included in the total) in parentheses; no parentheses means nothing was wasted. LS: linear solve time; Sim.: simulation time (wall time of the time loop); ms/it: linear solve time per linear iteration. All times in seconds.
@@ -414,7 +414,7 @@ SysCPR & Hypre & ps0 & GPU & 43.5 & 73.7 & 276.4 & -- \\
 
 Cost of the well solve inside System CPR: UMFPACK, block cyclic reduction (GPU only), one ILU0 application (\texttt{p2ioilu0}), 3/10/20 ILU0 sweeps, merged vs per-well, stage~0 (leading well solve) on/off. Smoother DILU, coarse solve Hypre, GMRES(40), tol 0.005.
 
-Campaign scope: 1 repeat, no x20. Not run: cyclic reduction on the CPU, per-well with a device well solve on the GPU. ml8s2 has branched (fishbone) wells: ILU0 is not exact there, and cyclic reduction falls back to host UMFPACK.
+Campaign scope: 1 repeat. x20 ran separately after the campaign (\path{20261209_004109}, same code and configurations). Not run: cyclic reduction on the CPU, per-well with a device well solve on the GPU. ml8s2 has branched (fishbone) wells: ILU0 is not exact there, and cyclic reduction falls back to host UMFPACK.
 
 {\scriptsize
 \begin{longtable}{llllrrrrr}
@@ -487,6 +487,25 @@ norne & UMFPACK & -- & CPU & 1\,216 & 6\,920 & 192.1 & 328.4 & 27.77 \\
  & ILU0, 10 sweeps & -- & GPU & 1\,195 & 6\,804 & 155.9 & 292.3 & 22.91 \\
  & ILU0, 20 sweeps & -- & CPU & 1\,216 & 6\,916 & 192.3 & 329.3 & 27.81 \\
  & ILU0, 20 sweeps & -- & GPU & 1\,222 (21) & 6\,928 (121) & 158.9 & 301.1 & 22.93 \\
+\midrule
+x20 & UMFPACK & -- & CPU & 225 & 1\,299 & 266.1 & 348.7 & 204.88 \\
+ & UMFPACK & -- & GPU & 234 & 1\,350 & 98.0 & \textbf{182.7} & 72.59 \\
+ & UMFPACK & perwell & CPU & 225 & 1\,299 & 265.4 & 348.6 & 204.29 \\
+ & UMFPACK & perwell & GPU & 234 & 1\,350 & 98.3 & 183.2 & 72.82 \\
+ & UMFPACK & stage0 & CPU & 225 & 1\,299 & 264.7 & 346.1 & 203.76 \\
+ & UMFPACK & stage0 & GPU & 234 & 1\,350 & 99.4 & 185.4 & 73.65 \\
+ & cyclic red. & -- & GPU & 234 & 1\,350 & 97.7 & 182.9 & 72.33 \\
+ & ILU0 (1 appl.) & -- & CPU & 225 & 1\,299 & 265.3 & 347.9 & 204.23 \\
+ & ILU0 (1 appl.) & -- & GPU & 234 & 1\,350 & 106.2 & 191.4 & 78.70 \\
+ & ILU0 (1 appl.) & perwell & CPU & 225 & 1\,299 & 265.2 & 347.3 & 204.19 \\
+ & ILU0, 3 sweeps & -- & CPU & 225 & 1\,299 & 257.5 & \textbf{338.9} & 198.21 \\
+ & ILU0, 3 sweeps & -- & GPU & 234 & 1\,350 & 120.1 & 205.5 & 88.96 \\
+ & ILU0, 3 sweeps & stage0 & CPU & 225 & 1\,299 & 268.6 & 351.3 & 206.81 \\
+ & ILU0, 3 sweeps & stage0 & GPU & 234 & 1\,350 & 127.3 & 212.2 & 94.27 \\
+ & ILU0, 10 sweeps & -- & CPU & 225 & 1\,299 & 262.7 & 344.8 & 202.26 \\
+ & ILU0, 10 sweeps & -- & GPU & 234 & 1\,350 & 121.1 & 205.2 & 89.70 \\
+ & ILU0, 20 sweeps & -- & CPU & 225 & 1\,299 & 264.6 & 347.5 & 203.69 \\
+ & ILU0, 20 sweeps & -- & GPU & 234 & 1\,350 & 121.0 & 204.7 & 89.65 \\
 \end{longtable}}
 
 \section{Benchmark: convergence}\label{sec:convergence}
