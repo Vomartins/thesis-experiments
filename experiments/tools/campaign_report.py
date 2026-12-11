@@ -33,6 +33,7 @@ RUNS = {
     "coarse_partial": RES / "benchmark/coarse_solver/20261207_050105",
     "coarse": RES / "benchmark/coarse_solver/20261208_022506",
     "coarse_x20": RES / "benchmark/coarse_solver/20261208_211006",
+    "coarse_amgfix": RES / "benchmark/coarse_solver/20261211_234244",
     "well": RES / "benchmark/well_solver/20261208_002218",
     "well_x20": RES / "benchmark/well_solver/20261209_004109",
     "convergence": RES / "benchmark/convergence/20261208_031412",
@@ -275,9 +276,28 @@ def info(run, name):
 
 def sec_coarse():
     run = RUNS["coarse"]
-    rows = load(run) + load(RUNS["coarse_x20"])
+    # The Dune AMG rows were rerun after the AMG reuse fix (12 Dec); they replace the stale ones.
+    key = lambda r: (r["deck"], r["config"], r["acc"])
+    fix = load(RUNS["coarse_amgfix"])
+    redone = {key(r) for r in fix}
+    old = load(run) + load(RUNS["coarse_x20"])
+    rows = [r for r in old if key(r) not in redone] + fix
     axes = [prec_label, lambda d: COARSE[d["coarse"]], lambda d: flags_label(d["flags"])]
     body = bench_body(rows, axes)
+
+    stale = {key(r): r for r in old if key(r) in redone}
+    sbody = []
+    for i, deck in enumerate(sorted({r["deck"] for r in fix}, key=deck_key)):
+        if i:
+            sbody.append(r"\midrule")
+        rs = sorted((r for r in fix if r["deck"] == deck and r["config"].startswith("syscpr")),
+                    key=lambda r: axes_sort(r["config"], r["acc"]))
+        for j, r in enumerate(rs):
+            o = stale[key(r)]
+            sbody.append(" & ".join([deck if j == 0 else "", flags_label(parse(r["config"])["flags"]),
+                                     n(o["linear"]), n(r["linear"]),
+                                     f(o["simulation_s"]), f(r["simulation_s"])]) + r" \\")
+    fm = meta(RUNS["coarse_amgfix"])
 
     # partial Dec 7 run, repeat 1 only (killed during x20 ilu0)
     part = summarize.collect(RUNS["coarse_partial"])
@@ -312,9 +332,30 @@ def sec_coarse():
         r"configurations). CPU runs are deterministic and their timing spread is small "
         r"(Section~\ref{sec:outer}); a single GPU run carries the GPU Hypre noise.",
         "",
+        r"\paragraph{Dune AMG rerun after the AMG reuse fix (12 Dec).} The system solver ignored "
+        r"\path{--cpr-reuse-setup}: while the well structure did not change, it only updated the "
+        r"preconditioner in place, and Dune AMG keeps its aggregation on update, so the "
+        r"aggregation of the first linear system was used for the whole run. Classic CPRW "
+        r"rebuilds its solver every 30 linear solves. Found by Elyes Ahmed for the System-CPRW "
+        r"paper (\path{experiments/stress_case}); fixed on \path{pr/system-cpr-reuse-setup}. "
+        r"Hypre was not affected (it reruns its setup on every update). All Dune AMG rows of "
+        r"Table~\ref{tab:coarse}, and the CPRW baseline, come from the rerun \path{"
+        + RUNS["coarse_amgfix"].name + r"} (opm-simulators \texttt{" + fm["opm-simulators"]
+        + r"}, 1 repeat); Table~\ref{tab:coarsestale} compares them with the stale runs. "
+        r"The fix matters most on x20 (24--32\,\% fewer linear iterations, 18--26\,\% less "
+        r"simulation time); on msw1, ml8s2 and norne the changes are smaller and go both ways "
+        r"($-$14 to +4\,\% linear iterations, $-$10 to +7\,\% simulation time). CPRW keeps "
+        r"its iteration counts (its code is unchanged).",
+        "",
         table(r"Coarse solver, 1 repeat. Fastest simulation time per deck and accelerator in bold.",
               "tab:coarse", "lllllrrrrr",
               r"Deck & Prec. & Coarse & Flags & Acc. & " + BENCH_HDR, body, size=r"\scriptsize"),
+        table(r"System CPR with Dune AMG before (stale aggregation, " + tt(RUNS["coarse"].name)
+              + ", " + tt(RUNS["coarse_x20"].name) + r") and after the AMG reuse fix ("
+              + tt(RUNS["coarse_amgfix"].name) + r"). CPU, 1 repeat.",
+              "tab:coarsestale", "llrrrr",
+              r"Deck & Flags & Linear, stale & Linear, fixed & Sim. stale [s] & Sim. fixed [s]",
+              sbody, size=r"\footnotesize"),
         r"\paragraph{First attempt with ILU0 (7 Dec).} The first coarse-solver run "
         r"(\path{" + RUNS["coarse_partial"].name + r"}, 3 repeats, ILU0 coarse solve and x20 "
         r"included) was stopped after 18\,h in repeat~1: the ILU0 coarse solve on x20 "
@@ -649,7 +690,7 @@ def main():
 
 \title{System CPR Validations and Benchmarks:\\December 2026 Campaign}
 \author{OPM System Solver --- \texttt{opm-syssolver}}
-\date{6--8 December 2026}
+\date{6--12 December 2026}
 
 \begin{document}
 \maketitle
@@ -672,8 +713,9 @@ runs' summary files.
            r"\path{" + m["opm-common"] + r"}, opm-grid \path{" + m["opm-grid"] + r"}, "
            r"build type " + m["build type"] + r", Hypre 2.32 patched for wave32 "
            r"(\path{install/hypre-w32-nounified}). All runs of this document used the same "
-           r"opm-simulators commit; the opm-syssolver commits differ only in experiment "
-           r"definitions and tools.",
+           r"opm-simulators commit, except the Dune AMG rerun of the coarse-solver benchmark, "
+           r"which adds the AMG reuse fix (Section~\ref{sec:coarse}); the opm-syssolver "
+           r"commits differ only in experiment definitions and tools.",
            r"\item Runner: \texttt{experiments/run.sh}, flow options \path{" + m["flow options"] + r"}. Configurations are generated from their names "
            r"(\texttt{experiments/configs/make-configs.sh}): "
            r"\path{<prec>_<smoother>_<coarse>_<well>_<outer><maxit>[_flags]}; common "

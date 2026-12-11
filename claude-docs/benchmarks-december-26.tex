@@ -16,7 +16,7 @@
 
 \title{System CPR Validations and Benchmarks:\\December 2026 Campaign}
 \author{OPM System Solver --- \texttt{opm-syssolver}}
-\date{6--8 December 2026}
+\date{6--12 December 2026}
 
 \begin{document}
 \maketitle
@@ -33,7 +33,7 @@ runs' summary files.
 
 \begin{itemize}
 \item Hardware: AMD Ryzen 9 7900 12-Core Processor, AMD Radeon PRO W7900 (HIP, gfx1100). One MPI process, \path{--threads-per-process=1}.
-\item Code: opm-simulators \path{dev/system-cpr@5cb16751c} (integration branch: GPU system solver + per-well solve + device well solve + stage~0), opm-common \path{syssolver@5ad8d4e95}, opm-grid \path{HEAD@4536a120}, build type Release, Hypre 2.32 patched for wave32 (\path{install/hypre-w32-nounified}). All runs of this document used the same opm-simulators commit; the opm-syssolver commits differ only in experiment definitions and tools.
+\item Code: opm-simulators \path{dev/system-cpr@5cb16751c} (integration branch: GPU system solver + per-well solve + device well solve + stage~0), opm-common \path{syssolver@5ad8d4e95}, opm-grid \path{HEAD@4536a120}, build type Release, Hypre 2.32 patched for wave32 (\path{install/hypre-w32-nounified}). All runs of this document used the same opm-simulators commit, except the Dune AMG rerun of the coarse-solver benchmark, which adds the AMG reuse fix (Section~\ref{sec:coarse}); the opm-syssolver commits differ only in experiment definitions and tools.
 \item Runner: \texttt{experiments/run.sh}, flow options \path{--enable-ecl-output=false --matrix-add-well-contributions=false --output-extra-convergence-info=steps,iterations,performance --threads-per-process=1}. Configurations are generated from their names (\texttt{experiments/configs/make-configs.sh}): \path{<prec>_<smoother>_<coarse>_<well>_<outer><maxit>[_flags]}; common defaults tol 0.005, GMRES(40), DILU smoother, UMFPACK well solve.
 \item Decks: spe1, nowells, shutall (SPE1 variants), msw1 (SECTOR01 with two long single-branch MSWs), msw3d, ml8s2 (SECTOR01 with 8 fishbone multilateral MSWs, from ElyesAhmed/msw-models@d1464ed), norne, norne2b, x20 (SECTOR01X20, 281\,080 cells).
 \item Benchmarks run one case at a time; validations 4 at a time (their timings are not used). Repeats are interleaved and the median is reported.
@@ -336,6 +336,8 @@ Coarse (pressure) solve inside System CPR: Dune AMG (CPU only), with \texttt{ps0
 
 Campaign scope (time budget): 1 repeat, no ILU0 coarse solve. x20 ran separately after the campaign (\path{20261208_211006}, same code and configurations). CPU runs are deterministic and their timing spread is small (Section~\ref{sec:outer}); a single GPU run carries the GPU Hypre noise.
 
+\paragraph{Dune AMG rerun after the AMG reuse fix (12 Dec).} The system solver ignored \path{--cpr-reuse-setup}: while the well structure did not change, it only updated the preconditioner in place, and Dune AMG keeps its aggregation on update, so the aggregation of the first linear system was used for the whole run. Classic CPRW rebuilds its solver every 30 linear solves. Found by Elyes Ahmed for the System-CPRW paper (\path{experiments/stress_case}); fixed on \path{pr/system-cpr-reuse-setup}. Hypre was not affected (it reruns its setup on every update). All Dune AMG rows of Table~\ref{tab:coarse}, and the CPRW baseline, come from the rerun \path{20261211_234244} (opm-simulators \texttt{dev/system-cpr@8284929e6}, 1 repeat); Table~\ref{tab:coarsestale} compares them with the stale runs. The fix matters most on x20 (24--32\,\% fewer linear iterations, 18--26\,\% less simulation time); on msw1, ml8s2 and norne the changes are smaller and go both ways ($-$14 to +4\,\% linear iterations, $-$10 to +7\,\% simulation time). CPRW keeps its iteration counts (its code is unchanged).
+
 \begin{table}[htbp]
 \centering
 \scriptsize
@@ -345,41 +347,69 @@ Campaign scope (time budget): 1 repeat, no ILU0 coarse solve. x20 ran separately
 \toprule
 Deck & Prec. & Coarse & Flags & Acc. & Newton (w.) & Linear (w.) & LS [s] & Sim. [s] & ms/it \\
 \midrule
-msw1 & CPRW & Dune AMG & -- & CPU & 398 (21) & 2\,176 (123) & 10.6 & 20.1 & 4.88 \\
- & SysCPR & Dune AMG & -- & CPU & 423 (59) & 2\,658 (358) & 18.3 & 27.9 & 6.88 \\
- & SysCPR & Dune AMG & ps0 & CPU & 431 (42) & 2\,801 (251) & 16.8 & 26.6 & 6.01 \\
- & SysCPR & Dune AMG & ps0, addwells, rowsum & CPU & 435 (55) & 2\,380 (376) & 12.8 & 22.8 & 5.39 \\
+msw1 & CPRW & Dune AMG & -- & CPU & 398 (21) & 2\,176 (123) & 10.6 & 19.6 & 4.85 \\
+ & SysCPR & Dune AMG & -- & CPU & 460 (95) & 2\,771 (569) & 19.8 & 29.9 & 7.13 \\
+ & SysCPR & Dune AMG & ps0 & CPU & 387 & 2\,403 & 15.0 & 23.9 & 6.25 \\
+ & SysCPR & Dune AMG & ps0, addwells, rowsum & CPU & 414 (56) & 2\,156 (391) & 12.2 & 21.6 & 5.66 \\
  & SysCPR & Hypre & -- & CPU & 406 (21) & 2\,106 (97) & 15.2 & 21.7 & 7.20 \\
  & SysCPR & Hypre & -- & GPU & 399 (21) & 2\,083 (95) & 35.9 & 42.2 & 17.22 \\
  & SysCPR & Hypre & ps0 & CPU & 375 & 2\,060 & 13.0 & \textbf{19.1} & 6.33 \\
  & SysCPR & Hypre & ps0 & GPU & 416 (38) & 2\,341 (261) & 34.8 & \textbf{41.3} & 14.87 \\
 \midrule
-ml8s2 & CPRW & Dune AMG & -- & CPU & 637 (63) & 4\,540 (343) & 20.3 & 36.0 & 4.46 \\
- & SysCPR & Dune AMG & -- & CPU & 672 (105) & 4\,626 (632) & 31.8 & 47.7 & 6.88 \\
- & SysCPR & Dune AMG & ps0 & CPU & 647 (84) & 4\,812 (438) & 28.6 & 44.0 & 5.93 \\
- & SysCPR & Dune AMG & ps0, addwells, rowsum & CPU & 599 (84) & 3\,396 (459) & 19.0 & \textbf{33.6} & 5.60 \\
+ml8s2 & CPRW & Dune AMG & -- & CPU & 637 (63) & 4\,540 (343) & 20.4 & 35.9 & 4.50 \\
+ & SysCPR & Dune AMG & -- & CPU & 650 (63) & 4\,628 (414) & 32.2 & 47.1 & 6.96 \\
+ & SysCPR & Dune AMG & ps0 & CPU & 651 (42) & 4\,787 (190) & 29.3 & 44.6 & 6.11 \\
+ & SysCPR & Dune AMG & ps0, addwells, rowsum & CPU & 637 (105) & 3\,490 (513) & 20.3 & \textbf{35.5} & 5.80 \\
  & SysCPR & Hypre & -- & CPU & 628 (63) & 4\,123 (286) & 27.2 & 37.9 & 6.60 \\
  & SysCPR & Hypre & -- & GPU & 658 (105) & 4\,276 (557) & 63.6 & 74.5 & 14.87 \\
  & SysCPR & Hypre & ps0 & CPU & 659 (63) & 4\,754 (411) & 27.1 & 38.3 & 5.70 \\
  & SysCPR & Hypre & ps0 & GPU & 685 (84) & 4\,980 (436) & 62.3 & \textbf{73.6} & 12.52 \\
 \midrule
-norne & CPRW & Dune AMG & -- & CPU & 1\,204 (21) & 5\,749 (171) & 94.2 & \textbf{239.8} & 16.39 \\
- & SysCPR & Dune AMG & -- & CPU & 1\,215 & 7\,621 & 181.9 & 318.4 & 23.86 \\
- & SysCPR & Dune AMG & ps0 & CPU & 1\,196 & 8\,219 & 160.2 & 296.1 & 19.49 \\
- & SysCPR & Dune AMG & ps0, addwells, rowsum & CPU & 1\,211 (21) & 5\,638 (85) & 110.5 & 247.8 & 19.59 \\
+norne & CPRW & Dune AMG & -- & CPU & 1\,204 (21) & 5\,749 (171) & 93.6 & \textbf{238.1} & 16.29 \\
+ & SysCPR & Dune AMG & -- & CPU & 1\,220 & 7\,613 & 185.3 & 321.0 & 24.34 \\
+ & SysCPR & Dune AMG & ps0 & CPU & 1\,207 & 8\,214 & 162.5 & 297.1 & 19.78 \\
+ & SysCPR & Dune AMG & ps0, addwells, rowsum & CPU & 1\,204 & 5\,563 & 110.6 & 247.2 & 19.88 \\
  & SysCPR & Hypre & -- & CPU & 1\,216 & 6\,920 & 191.2 & 327.7 & 27.64 \\
  & SysCPR & Hypre & -- & GPU & 1\,196 & 6\,836 & 153.5 & 293.7 & 22.46 \\
  & SysCPR & Hypre & ps0 & CPU & 1\,203 & 7\,446 & 170.8 & 307.7 & 22.94 \\
  & SysCPR & Hypre & ps0 & GPU & 1\,212 & 7\,466 & 137.0 & \textbf{277.8} & 18.35 \\
 \midrule
-x20 & CPRW & Dune AMG & -- & CPU & 235 & 2\,044 & 124.9 & \textbf{210.2} & 61.12 \\
- & SysCPR & Dune AMG & -- & CPU & 247 & 2\,952 & 389.3 & 478.4 & 131.88 \\
- & SysCPR & Dune AMG & ps0 & CPU & 261 & 3\,473 & 359.1 & 451.1 & 103.40 \\
- & SysCPR & Dune AMG & ps0, addwells, rowsum & CPU & 240 & 2\,855 & 250.8 & 337.1 & 87.86 \\
+x20 & CPRW & Dune AMG & -- & CPU & 235 & 2\,044 & 123.3 & \textbf{206.2} & 60.32 \\
+ & SysCPR & Dune AMG & -- & CPU & 217 & 2\,120 & 276.3 & 354.3 & 130.32 \\
+ & SysCPR & Dune AMG & ps0 & CPU & 260 & 2\,657 & 277.4 & 369.3 & 104.39 \\
+ & SysCPR & Dune AMG & ps0, addwells, rowsum & CPU & 226 & 1\,946 & 181.2 & 262.8 & 93.09 \\
  & SysCPR & Hypre & -- & CPU & 225 & 1\,299 & 263.0 & 344.2 & 202.49 \\
  & SysCPR & Hypre & -- & GPU & 234 & 1\,350 & 98.9 & 184.9 & 73.24 \\
  & SysCPR & Hypre & ps0 & CPU & 238 & 1\,466 & 246.8 & 332.1 & 168.38 \\
  & SysCPR & Hypre & ps0 & GPU & 229 & 1\,456 & 87.0 & \textbf{169.1} & 59.77 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{System CPR with Dune AMG before (stale aggregation, \texttt{20261208\_022506}, \texttt{20261208\_211006}) and after the AMG reuse fix (\texttt{20261211\_234244}). CPU, 1 repeat.}
+\label{tab:coarsestale}
+\begin{tabular}{llrrrr}
+\toprule
+Deck & Flags & Linear, stale & Linear, fixed & Sim. stale [s] & Sim. fixed [s] \\
+\midrule
+msw1 & -- & 2\,658 & 2\,771 & 27.9 & 29.9 \\
+ & ps0 & 2\,801 & 2\,403 & 26.6 & 23.9 \\
+ & ps0, addwells, rowsum & 2\,380 & 2\,156 & 22.8 & 21.6 \\
+\midrule
+ml8s2 & -- & 4\,626 & 4\,628 & 47.7 & 47.1 \\
+ & ps0 & 4\,812 & 4\,787 & 44.0 & 44.6 \\
+ & ps0, addwells, rowsum & 3\,396 & 3\,490 & 33.6 & 35.5 \\
+\midrule
+norne & -- & 7\,621 & 7\,613 & 318.4 & 321.0 \\
+ & ps0 & 8\,219 & 8\,214 & 296.1 & 297.1 \\
+ & ps0, addwells, rowsum & 5\,638 & 5\,563 & 247.8 & 247.2 \\
+\midrule
+x20 & -- & 2\,952 & 2\,120 & 478.4 & 354.3 \\
+ & ps0 & 3\,473 & 2\,657 & 451.1 & 369.3 \\
+ & ps0, addwells, rowsum & 2\,855 & 1\,946 & 337.1 & 262.8 \\
 \bottomrule
 \end{tabular}
 \end{table}
