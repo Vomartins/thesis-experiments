@@ -1,0 +1,4 @@
+deck,config,repeat,flow_version,steps,newton,linear,wasted_lin,total,lin_time,lin_setup,chops,switches,rc,wall
+SECTOR01X20_ML8_S2.DATA,cprw,0,flow 2027.04-pre,332,1988,7806,17.6,1241.61,652.04,188.03,62,8,0,1245.38
+SECTOR01X20_ML8_S2.DATA,cprw,1,flow 2027.04-pre,332,1988,7806,17.6,1240.33,649.43,189.03,62,8,0,1244.09
+SECTOR01X20_ML8_S2.DATA,cprw,2,flow 2027.04-pre,332,1988,7806,17.6,1230.21,648.46,189.12,62,8,0,1233.96

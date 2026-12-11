@@ -1,0 +1,19 @@
+deck,config,repeat,flow_version,steps,newton,linear,wasted_lin,total,lin_time,lin_setup,chops,switches,rc,wall
+SPE9.DATA,cpr,0,flow 2027.04-pre,93,233,847,0.0,5.01,2.51,1.07,0,35,0,5.56
+SPE9.DATA,cpr,1,flow 2027.04-pre,93,233,847,0.0,4.95,2.51,1.06,0,35,0,5.47
+SPE9.DATA,cpr,2,flow 2027.04-pre,93,233,847,0.0,5.0,2.52,1.07,0,35,0,5.54
+SPE9.DATA,cprw,0,flow 2027.04-pre,93,237,392,0.0,4.38,1.85,1.1,0,35,0,4.91
+SPE9.DATA,cprw,1,flow 2027.04-pre,93,237,392,0.0,4.36,1.85,1.1,0,35,0,4.88
+SPE9.DATA,cprw,2,flow 2027.04-pre,93,237,392,0.0,4.35,1.85,1.1,0,35,0,4.86
+SPE9.DATA,system_cpr,0,flow 2027.04-pre,93,233,846,0.0,5.04,2.56,1.07,0,35,0,5.58
+SPE9.DATA,system_cpr,1,flow 2027.04-pre,93,233,846,0.0,5.06,2.57,1.08,0,35,0,5.57
+SPE9.DATA,system_cpr,2,flow 2027.04-pre,93,233,846,0.0,5.08,2.58,1.08,0,35,0,5.53
+SPE9.DATA,system_cprw,0,flow 2027.04-pre,93,237,392,0.0,4.42,1.91,1.14,0,35,0,4.96
+SPE9.DATA,system_cprw,1,flow 2027.04-pre,93,237,392,0.0,4.45,1.92,1.15,0,35,0,4.99
+SPE9.DATA,system_cprw,2,flow 2027.04-pre,93,237,392,0.0,4.43,1.91,1.15,0,35,0,4.96
+SPE9.DATA,system_cprw_equiv,0,flow 2027.04-pre,93,237,392,0.0,4.42,1.91,1.14,0,35,0,4.95
+SPE9.DATA,system_cprw_equiv,1,flow 2027.04-pre,93,237,392,0.0,4.4,1.91,1.14,0,35,0,4.92
+SPE9.DATA,system_cprw_equiv,2,flow 2027.04-pre,93,237,392,0.0,4.41,1.91,1.14,0,35,0,4.93
+SPE9.DATA,system_cprw_noid,0,flow 2027.04-pre,93,237,427,0.0,4.5,1.98,1.15,0,35,0,5.05
+SPE9.DATA,system_cprw_noid,1,flow 2027.04-pre,93,237,427,0.0,4.5,1.97,1.15,0,35,0,5.03
+SPE9.DATA,system_cprw_noid,2,flow 2027.04-pre,93,237,427,0.0,4.47,1.97,1.15,0,35,0,4.99

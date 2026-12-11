@@ -1,0 +1,7 @@
+deck,config,repeat,flow_version,steps,newton,linear,wasted_lin,total,lin_time,lin_setup,chops,switches,rc,wall
+SECTOR01X20_ML8_S2.DATA,cprw_fgmres,0,flow 2027.04-pre,569,2278,15997,21.7,1454.25,742.47,219.93,163,8,0,1458.04
+SECTOR01X20_ML8_S2.DATA,cprw_fgmres,1,flow 2027.04-pre,569,2278,15997,21.7,1461.34,742.1,219.37,163,8,0,1465.13
+SECTOR01X20_ML8_S2.DATA,cprw_fgmres,2,flow 2027.04-pre,569,2278,15997,21.7,1452.93,741.17,219.28,163,8,0,1456.76
+SECTOR01X20_ML8_S2.DATA,system_cprw_noid_fgmres,0,flow 2027.04-pre,304,2089,10859,14.2,1215.66,598.78,192.02,53,8,0,1219.44
+SECTOR01X20_ML8_S2.DATA,system_cprw_noid_fgmres,1,flow 2027.04-pre,304,2089,10859,14.2,1239.8,626.92,222.87,53,8,0,1243.57
+SECTOR01X20_ML8_S2.DATA,system_cprw_noid_fgmres,2,flow 2027.04-pre,304,2089,10859,14.2,1212.65,598.64,191.81,53,8,0,1216.39

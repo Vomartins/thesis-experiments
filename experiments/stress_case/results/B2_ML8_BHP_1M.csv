@@ -1,0 +1,4 @@
+deck,config,repeat,flow_version,steps,newton,linear,wasted_lin,total,lin_time,lin_setup,chops,switches,rc,wall
+SECTOR01X20_ML8_BHP_1M.DATA,cprw,0,flow 2027.04-pre,68,608,1654,12.6,332.52,158.99,57.19,7,0,0,336.22
+SECTOR01X20_ML8_BHP_1M.DATA,cprw,1,flow 2027.04-pre,68,608,1654,12.6,332.94,159.02,57.23,7,0,0,336.62
+SECTOR01X20_ML8_BHP_1M.DATA,cprw,2,flow 2027.04-pre,68,608,1654,12.6,332.47,157.44,57.52,7,0,0,336.23

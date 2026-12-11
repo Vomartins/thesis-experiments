@@ -1,0 +1,6 @@
+deck,config,repeat,flow_version,steps,newton,linear,wasted_lin,total,lin_time,lin_setup,chops,switches,rc,wall
+SECTOR01X20_ML8_BHP_1M.DATA,system_cprw_noid_inexact_it1,0,flow 2027.04-pre,nan,nan,nan,nan,nan,nan,nan,10,0,1,149.6
+SECTOR01X20_ML8_BHP_1M.DATA,system_cprw_noid_inexact_it2,0,flow 2027.04-pre,nan,nan,nan,nan,nan,nan,nan,10,0,1,149.5
+SECTOR01X20_ML8_BHP_1M.DATA,system_cprw_noid_inexact_it3,0,flow 2027.04-pre,nan,nan,nan,nan,nan,nan,nan,1080,0,124,3600.51
+SECTOR01X20_ML8_BHP_1M.DATA,system_cprw_noid_inexact_it5,0,flow 2027.04-pre,88,654,3557,15.5,1014.02,465.68,140.98,15,0,0,1048.51
+SECTOR01X20_ML8_BHP_1M.DATA,system_cprw_noid_inexact_it10,0,flow 2027.04-pre,63,581,2389,12.5,913.03,392.31,135.01,5,0,0,947.44

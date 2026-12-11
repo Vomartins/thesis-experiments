@@ -1,0 +1,6 @@
+solver                 steps newton linear   wst%  total s    lin s  setup s  chops switch  rc
+system_cprw_fgmres       101    425   3552   20.7   299.70   165.10    44.43     27      0   0
+system_cprw_inexact_it1   482    991  10433   51.1   788.99   435.25    88.96    197      0   0
+system_cprw_inexact_it5   101    425   3552   20.7   296.26   161.63    38.33     27      0   0
+system_cprw_noid_fgmres   101    425   3552   20.7   296.25   160.94    38.34     27      0   0
+system_cprw_noid_inexact_it5   101    425   3552   20.7   296.47   160.97    38.53     27      0   0

@@ -1,0 +1,4 @@
+deck,config,repeat,flow_version,steps,newton,linear,wasted_lin,total,lin_time,lin_setup,chops,switches,rc,wall
+NORNE_ATW2013.DATA,system_cpr,0,flow 2027.04-pre,367,1475,4191,0.0,179.39,70.78,26.91,0,104,0,180.8
+NORNE_ATW2013.DATA,system_cprw,0,flow 2027.04-pre,355,1281,2299,5.6,148.51,51.29,26.06,1,103,0,149.89
+NORNE_ATW2013.DATA,system_cprw_noid,0,flow 2027.04-pre,352,1264,2233,0.0,146.29,50.18,25.68,0,103,0,147.67

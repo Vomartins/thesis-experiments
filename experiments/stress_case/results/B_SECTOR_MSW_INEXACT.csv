@@ -1,0 +1,16 @@
+deck,config,repeat,flow_version,steps,newton,linear,wasted_lin,total,lin_time,lin_setup,chops,switches,rc,wall
+SECTOR01X20_MSW2.DATA,system_cprw_fgmres,0,flow 2027.04-pre,101,425,3552,20.7,299.7,165.59,44.43,27,0,0,303.59
+SECTOR01X20_MSW2.DATA,system_cprw_fgmres,1,flow 2027.04-pre,101,425,3552,20.7,300.28,165.1,44.9,27,0,0,304.11
+SECTOR01X20_MSW2.DATA,system_cprw_fgmres,2,flow 2027.04-pre,101,425,3552,20.7,284.72,149.73,38.33,27,0,0,288.59
+SECTOR01X20_MSW2.DATA,system_cprw_inexact_it1,0,flow 2027.04-pre,482,991,10433,51.1,786.27,429.17,88.87,197,0,0,790.21
+SECTOR01X20_MSW2.DATA,system_cprw_inexact_it1,1,flow 2027.04-pre,482,991,10433,51.1,788.99,435.25,88.96,197,0,0,792.83
+SECTOR01X20_MSW2.DATA,system_cprw_inexact_it1,2,flow 2027.04-pre,482,991,10433,51.1,794.55,437.01,89.2,197,0,0,798.41
+SECTOR01X20_MSW2.DATA,system_cprw_inexact_it5,0,flow 2027.04-pre,101,425,3552,20.7,295.47,160.52,38.29,27,0,0,299.4
+SECTOR01X20_MSW2.DATA,system_cprw_inexact_it5,1,flow 2027.04-pre,101,425,3552,20.7,296.26,161.63,38.33,27,0,0,300.1
+SECTOR01X20_MSW2.DATA,system_cprw_inexact_it5,2,flow 2027.04-pre,101,425,3552,20.7,299.05,163.36,38.41,27,0,0,302.9
+SECTOR01X20_MSW2.DATA,system_cprw_noid_fgmres,0,flow 2027.04-pre,101,425,3552,20.7,293.8,158.33,38.27,27,0,0,297.7
+SECTOR01X20_MSW2.DATA,system_cprw_noid_fgmres,1,flow 2027.04-pre,101,425,3552,20.7,296.25,160.94,38.35,27,0,0,300.1
+SECTOR01X20_MSW2.DATA,system_cprw_noid_fgmres,2,flow 2027.04-pre,101,425,3552,20.7,298.72,163.62,38.34,27,0,0,302.6
+SECTOR01X20_MSW2.DATA,system_cprw_noid_inexact_it5,0,flow 2027.04-pre,101,425,3552,20.7,296.62,160.97,38.54,27,0,0,300.49
+SECTOR01X20_MSW2.DATA,system_cprw_noid_inexact_it5,1,flow 2027.04-pre,101,425,3552,20.7,296.21,160.61,38.53,27,0,0,300.1
+SECTOR01X20_MSW2.DATA,system_cprw_noid_inexact_it5,2,flow 2027.04-pre,101,425,3552,20.7,296.47,161.55,38.47,27,0,0,300.41

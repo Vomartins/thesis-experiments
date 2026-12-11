@@ -1,0 +1,4 @@
+deck,config,repeat,flow_version,steps,newton,linear,wasted_lin,total,lin_time,lin_setup,chops,switches,rc,wall
+2_MSWWELL_MODEL3.DATA,cprw_fgmres,0,flow 2027.04-pre,16,109,335,45.7,5.48,2.49,1.55,2,2,0,6.71
+2_MSWWELL_MODEL3.DATA,system_cprw_fgmres,0,flow 2027.04-pre,16,94,264,26.1,4.68,2.09,1.39,1,2,0,5.91
+2_MSWWELL_MODEL3.DATA,system_cprw_noid_fgmres,0,flow 2027.04-pre,16,94,264,26.1,4.79,2.13,1.4,1,2,0,6.11
