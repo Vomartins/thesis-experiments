@@ -60,7 +60,10 @@ for module in "${modules[@]}"; do
     if [ "${module}" = opm-simulators ]; then
         testing=OFF
         [ -n "${TARGETS}" ] && testing=ON
-        cmake -DCMAKE_CXX_COMPILER=hipcc \
+        # Full path: the cache stores the resolved path, and a bare "hipcc"
+        # counts as a compiler change, which wipes the cache and drops the
+        # other -D options (CONVERT_CUDA_TO_HIP falls back to OFF).
+        cmake -DCMAKE_CXX_COMPILER="$(command -v hipcc)" \
               -DCMAKE_BUILD_TYPE="${TYPE}" \
               -DCONVERT_CUDA_TO_HIP=ON \
               -DCMAKE_HIP_ARCHITECTURES=${GPU_ARCH} \
