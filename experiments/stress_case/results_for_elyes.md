@@ -1,7 +1,7 @@
 # Results from the opm-syssolver experiments for the System-CPRW paper
 
-12 Dec 2026. Three things that may help the CG paper: a check of your AMG reuse fix on our code, our stationary
-(fixed-operator) inexact well solves, and GPU timings on Sector-MSW.
+12 Dec 2026. Four things that may help the CG paper: a check of your AMG reuse fix on our code, our stationary
+(fixed-operator) inexact well solves, GPU timings on Sector-MSW, and runs on your x20 fishbone decks with the fix.
 
 ## Setup
 
@@ -80,6 +80,30 @@ The system formulation is what makes the GPU path possible: the classic CPRW ope
 every operator application, while System-CPR only needs the well solve inside the preconditioner. On this deck the
 GPU run beats CPU CPRW by 11-18%. Your paper has no GPU data; this could be a short remark or a future-work pointer.
 
+## 4. Your x20 fishbone decks, with the fix
+
+Same decks as yours (only the include paths differ), our fixed build, 1 repeat. Our CPRW BiCGStab config is your
+`cprw.json` with maxiter 40 instead of 20, nothing else. Steps / cuts / Newton / linear, wall time in s:
+
+| Configuration | Hardware | BHP_1M | X20_ML8_S2 (24 months) | X20_ML8_S1 (24 months) |
+|---|---|---|---|---|
+| CPRW, BiCGStab maxiter 20 (your `B2_*` tables) | your CPU | 68 / 7 / 608 / 1654, 333 s | 332 / 62 / 1988 / 7806, 1240 s | - |
+| CPRW, BiCGStab maxiter 40 | CPU | 64 / 3 / 596 / 1703, 424 s | 219 / 11 / 1833 / 6640, 1430 s | 246 / 17 / 2124 / 6960, 1609 s |
+| CPRW, GMRES(40) | CPU | 63 / 2 / 586 / 4890, 507 s | 204 / 9 / 1732 / 17505, 1641 s | 215 / 10 / 1843 / 18400, 1755 s |
+| System-CPRW-like (Dune AMG, CPRW pressure stage, row_sum, no identity row, GMRES(40)) | CPU | 70 / 7 / 668 / 4892, 705 s | 202 / 10 / 1708 / 15087, 1969 s | 213 / 13 / 1842 / 16313, 2143 s |
+| System-CPR, Hypre, GMRES(40) | GPU | 63 / 5 / 591 / 3541, 450 s | 216 / 10 / 1853 / 14402, 1499 s | 234 / 15 / 2067 / 16312, 1678 s |
+| System-CPR, Hypre post_smooth 0, GMRES(40) | GPU | 68 / 4 / 620 / 3949, 445 s | 237 / 19 / 2063 / 17340, 1561 s | 215 / 12 / 1828 / 15259, 1383 s |
+
+- The iteration limit matters a lot: with maxiter 40 instead of 20, CPRW on X20_ML8_S2 cuts 11 time steps instead of
+  62 and needs 219 steps instead of 332. On BHP_1M the cuts drop from 7 to 3. The robustness differences in the
+  paper's x20 tables are partly an effect of maxiter 20.
+- With the fix and maxiter 40, the System-CPRW-like variant needs 11-14% fewer linear iterations than CPRW with the
+  same outer solver (GMRES) on the 24-month decks (the same on BHP_1M), with similar cuts. On the CPU it is still 20-39% slower in wall time, because each
+  iteration costs more (91-97 ms vs 59-62 ms).
+- On the GPU, System-CPR is within -14% to +9% of the fastest CPU CPRW (BiCGStab). That is break-even, not the 18%
+  gain we saw on Sector-MSW. The GPU's linear setup is 1.4-1.9x CPRW's, because Hypre redoes its full setup on every
+  linear solve while CPRW reuses its AMG for 30. Reusing that setup is our next step.
+
 ## Other observations
 
 - Outer solver: with maxiter 20, many of your step cuts are linear failures (for example 39 of 41 for `cprw_fgmres`
@@ -87,4 +111,3 @@ GPU run beats CPU CPRW by 11-18%. Your paper has no GPU data; this could be a sh
   BiCGStab(40) for both CPRW and System-CPR (82-84 vs 100-103). Some robustness differences in the paper may come
   from the iteration limit.
 - Physics: System-CPR changes cumulative production by less than 0.1% compared with CPRW (Norne 2B, msw1).
-- We have the x20 fishbone decks but have not run them. If useful for the paper, we can run them on the GPU.

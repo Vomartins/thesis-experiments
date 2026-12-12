@@ -33,11 +33,11 @@ runs' summary files.
 
 \begin{itemize}
 \item Hardware: AMD Ryzen 9 7900 12-Core Processor, AMD Radeon PRO W7900 (HIP, gfx1100). One MPI process, \path{--threads-per-process=1}.
-\item Code: opm-simulators \path{dev/system-cpr@5cb16751c} (integration branch: GPU system solver + per-well solve + device well solve + stage~0), opm-common \path{syssolver@5ad8d4e95}, opm-grid \path{HEAD@4536a120}, build type Release, Hypre 2.32 patched for wave32 (\path{install/hypre-w32-nounified}). All runs of this document used the same opm-simulators commit, except the Dune AMG rerun of the coarse-solver benchmark, which adds the AMG reuse fix (Section~\ref{sec:coarse}); the opm-syssolver commits differ only in experiment definitions and tools.
+\item Code: opm-simulators \path{dev/system-cpr@5cb16751c} (integration branch: GPU system solver + per-well solve + device well solve + stage~0), opm-common \path{syssolver@5ad8d4e95}, opm-grid \path{HEAD@4536a120}, build type Release, Hypre 2.32 patched for wave32 (\path{install/hypre-w32-nounified}). All runs of this document used the same opm-simulators commit, except the Dune AMG rerun of the coarse-solver benchmark, and the x20 fishbone benchmark, which add the AMG reuse fix (Sections~\ref{sec:coarse} and~\ref{sec:fishbone}); the opm-syssolver commits differ only in experiment definitions and tools.
 \item Runner: \texttt{experiments/run.sh}, flow options \path{--enable-ecl-output=false --matrix-add-well-contributions=false --output-extra-convergence-info=steps,iterations,performance --threads-per-process=1}. Configurations are generated from their names (\texttt{experiments/configs/make-configs.sh}): \path{<prec>_<smoother>_<coarse>_<well>_<outer><maxit>[_flags]}; common defaults tol 0.005, GMRES(40), DILU smoother, UMFPACK well solve.
 \item Decks: spe1, nowells, shutall (SPE1 variants), msw1 (SECTOR01 with two long single-branch MSWs), msw3d, ml8s2 (SECTOR01 with 8 fishbone multilateral MSWs, from ElyesAhmed/msw-models@d1464ed), norne, norne2b, x20 (SECTOR01X20, 281\,080 cells).
 \item Benchmarks run one case at a time; validations 4 at a time (their timings are not used). Repeats are interleaved and the median is reported.
-\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and coarse\_solver without the ILU0 coarse solve.
+\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and coarse\_solver without the ILU0 coarse solve; fishbone\_x20 (x20 fishbone decks, 12 Dec, with the AMG reuse fix) 1 repeat.
 \end{itemize}
 
 \paragraph{Columns of the benchmark tables.} Newton and Linear: iterations, with the wasted ones (in failed time steps, already included in the total) in parentheses; no parentheses means nothing was wasted. LS: linear solve time; Sim.: simulation time (wall time of the time loop); ms/it: linear solve time per linear iteration. All times in seconds.
@@ -537,6 +537,49 @@ x20 & UMFPACK & -- & CPU & 225 & 1\,299 & 266.1 & 348.7 & 204.88 \\
  & ILU0, 20 sweeps & -- & CPU & 225 & 1\,299 & 264.6 & 347.5 & 203.69 \\
  & ILU0, 20 sweeps & -- & GPU & 234 & 1\,350 & 121.0 & 204.7 & 89.65 \\
 \end{longtable}}
+
+\section{Benchmark: x20 fishbone decks}\label{sec:fishbone}
+\noindent{\footnotesize Run \path{benchmark/fishbone_x20/20261212_014030}, 2026-12-12 01:40; opm-simulators \texttt{dev/system-cpr@8284929e6}, opm-syssolver \texttt{main@844fa02}; repeats/jobs 1 / 1.}
+
+The stress decks of the System-CPRW paper (\path{experiments/stress_case}): SECTOR01X20 (281\,080 cells) with 8 fishbone multilateral MSW producers (32 branches). \texttt{x20ml8bhp\_1m}: all producers on BHP from the start, 1 month; \texttt{x20ml8s2}, \texttt{x20ml8s1}: rate to BHP, 24 months, 2 and 1 cells per segment. Same decks as the paper apart from include paths. System CPR with Hypre on the GPU (with and without \texttt{ps0}), System CPR with Dune AMG and the CPRW pressure stage on the CPU (close to the paper's \texttt{system\_cprw\_noid}), and CPRW with GMRES(40) and BiCGStab(40). Smoother DILU, UMFPACK well solve (the wells are branched, so ILU0 is not exact and cyclic reduction falls back to UMFPACK), tol 0.005. Built with the AMG reuse fix. 1 repeat.
+
+\begin{itemize}
+\item GPU System CPR against CPRW BiCGStab(40), the fastest CPU method: $-$14\,\% (x20ml8s1, \texttt{ps0}) to +5--9\,\% (x20ml8s2, x20ml8bhp\_1m). No consistent win, unlike on x20 (Section~\ref{sec:coarse}), and the better GPU variant depends on the deck.
+\item The GPU linear setup takes 1.4--1.9$\times$ CPRW's: Hypre redoes its setup on every linear solve, while CPRW reuses its AMG for 30 solves. The solve times are close.
+\item CPRW BiCGStab(40) is 9--20\,\% faster than CPRW GMRES(40) on these decks, the opposite of x20 (Table~\ref{tab:coarse}).
+\item CPU System CPR (\texttt{addwells\_rowsum}) needs 11--14\,\% fewer linear iterations than CPRW GMRES on the 24-month decks with similar cuts, but costs 91--97 against 59--62\,ms per iteration, so it is 20--39\,\% slower.
+\item The paper's CPRW configuration differs from \texttt{cprw\_paroverilu0\_amg\_bicgstab40} only in maxiter (20 vs 40). In the paper, CPRW on x20ml8s2 took 332 steps with 62 cuts (Newton 1988, linear 7806); with maxiter 40, 219 steps with 11 cuts (1833, 6640). On x20ml8bhp\_1m the cuts drop from 7 to 3. Times are not comparable (different machine).
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\scriptsize\setlength{\tabcolsep}{2.5pt}
+\caption{x20 fishbone decks (x20ml8bhp\_1m, x20ml8s2, x20ml8s1), 1 repeat. GMRES(40) unless marked BiCGStab(40); AMG: Dune AMG. Cuts: time-step chops; Setup: linear setup time. Fastest simulation time per deck (any accelerator) in bold.}
+\label{tab:fishbone}
+\begin{tabular}{llrrrrrrrr}
+\toprule
+Deck & Configuration & Steps & Cuts & Newton (w.) & Linear (w.) & Setup & LS [s] & Sim. [s] & ms/it \\
+\midrule
+bhp\_1m & CPRW (CPU) & 63 & 2 & 586 (42) & 4\,890 (359) & 66.7 & 301.2 & 501.5 & 61.60 \\
+ & CPRW BiCGStab(40) (CPU) & 64 & 3 & 596 (48) & 1\,703 (186) & 66.5 & 217.8 & \textbf{418.5} & 127.86 \\
+ & SysCPR AMG ps0 addwells rowsum (CPU) & 70 & 7 & 668 (131) & 4\,892 (1022) & 62.0 & 472.7 & 699.8 & 96.62 \\
+ & SysCPR Hypre (GPU) & 63 & 5 & 591 (99) & 3\,541 (619) & 113.0 & 243.9 & 444.4 & 68.87 \\
+ & SysCPR Hypre ps0 (GPU) & 68 & 4 & 620 (70) & 3\,949 (583) & 119.7 & 228.7 & 439.1 & 57.91 \\
+\midrule
+s2 & CPRW (CPU) & 204 & 9 & 1\,732 (149) & 17\,505 (1418) & 194.4 & 1037.5 & 1635.9 & 59.27 \\
+ & CPRW BiCGStab(40) (CPU) & 219 & 11 & 1\,833 (120) & 6\,640 (425) & 209.2 & 796.9 & \textbf{1425.1} & 120.01 \\
+ & SysCPR AMG ps0 addwells rowsum (CPU) & 202 & 10 & 1\,708 (168) & 15\,087 (1501) & 160.0 & 1373.7 & 1963.5 & 91.05 \\
+ & SysCPR Hypre (GPU) & 216 & 10 & 1\,853 (157) & 14\,402 (1216) & 346.7 & 858.7 & 1492.8 & 59.62 \\
+ & SysCPR Hypre ps0 (GPU) & 237 & 19 & 2\,063 (327) & 17\,340 (3206) & 387.8 & 842.4 & 1554.6 & 48.58 \\
+\midrule
+s1 & CPRW (CPU) & 215 & 10 & 1\,843 (175) & 18\,400 (2354) & 209.3 & 1107.1 & 1750.0 & 60.17 \\
+ & CPRW BiCGStab(40) (CPU) & 246 & 17 & 2\,124 (270) & 6\,960 (869) & 244.9 & 868.2 & 1603.6 & 124.74 \\
+ & SysCPR AMG ps0 addwells rowsum (CPU) & 213 & 13 & 1\,842 (228) & 16\,313 (2343) & 171.9 & 1495.6 & 2138.0 & 91.68 \\
+ & SysCPR Hypre (GPU) & 234 & 15 & 2\,067 (272) & 16\,312 (2410) & 385.1 & 967.0 & 1671.4 & 59.28 \\
+ & SysCPR Hypre ps0 (GPU) & 215 & 12 & 1\,828 (179) & 15\,259 (1776) & 341.7 & 743.7 & \textbf{1376.6} & 48.74 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \section{Benchmark: convergence}\label{sec:convergence}
 \noindent{\footnotesize Run \path{benchmark/convergence/20261208_031412}, 2026-12-08 03:14; opm-simulators \texttt{dev/system-cpr@5cb16751c}, opm-syssolver \texttt{main@fd8ca7a}; repeats/jobs 1 / 4.}

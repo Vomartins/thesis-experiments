@@ -1739,7 +1739,7 @@ variants and the maxiter-20 Norne runs show the same pattern.
 \label{sec:benchdec}
 % ===================================================================
 
-Campaign of 6--8 December 2026, after the reorganization of the experiments
+Campaign of 6--8 December 2026 (with additions up to 12 December), after the reorganization of the experiments
 (one source stack, generated configs, one runner; see
 \code{numerical-experiments-tutorial.tex}).  Full tables, run IDs and commits
 are in \code{benchmarks-december-26.tex}.  Each subsection below is meant to
@@ -2018,6 +2018,45 @@ SysCPR, BiCGStab+ILU0 & 6.7 & 0.071 & 6.4 & 0.087 \\
   \item 3 ILU0 sweeps converge exactly like UMFPACK on single-branch wells.
 \end{itemize}
 
+\subsection{x20 fishbone decks (12 December)}
+
+The stress decks of the System-CPRW paper: SECTOR01X20 with 8 fishbone
+multilateral producers (32 branches), on the build with the AMG reuse fix.
+\code{bhp\_1m}: all producers on BHP, 1 month; \code{s2}, \code{s1}: rate to
+BHP, 24 months.  Simulation time in seconds (time-step cuts), 1 repeat,
+UMFPACK well solve.
+
+\begin{center}
+\small
+\begin{tabular}{llrrr}
+\toprule
+Configuration & Acc. & bhp\_1m & s2 & s1 \\
+\midrule
+CPRW, BiCGStab(40) & CPU & \textbf{418.5} (3) & \textbf{1425.1} (11) & 1603.6 (17) \\
+CPRW, GMRES(40) & CPU & 501.5 (2) & 1635.9 (9) & 1750.0 (10) \\
+Dune AMG, ps0 + add wells & CPU & 699.8 (7) & 1963.6 (10) & 2138.0 (13) \\
+Hypre & GPU & 444.4 (5) & 1492.8 (10) & 1671.4 (15) \\
+Hypre, ps0 & GPU & 439.2 (4) & 1554.6 (19) & \textbf{1376.6} (12) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent\textbf{Take-away:}
+\begin{itemize}[nosep]
+  \item The GPU is about even with CPRW BiCGStab(40), the fastest CPU
+        method: $-14\,\%$ (s1, ps0) to $+5$--$9\,\%$ (s2, bhp\_1m), against
+        $-18\,\%$ on x20.  Its linear setup takes 1.4--1.9$\times$ CPRW's,
+        since Hypre redoes its setup on every solve.
+  \item Here CPRW is 9--20\,\% faster with BiCGStab(40) than with
+        GMRES(40), the opposite of x20.
+  \item CPU System CPR (add wells) needs 11--14\,\% fewer linear
+        iterations than CPRW GMRES on s2 and s1, but is 20--39\,\% slower
+        (91--97 against 59--62\,ms per iteration).
+  \item The paper's CPRW is our CPRW BiCGStab with \code{maxiter=20}.  With
+        \code{maxiter=40}, s2 cuts 11 time steps instead of 62 (219 steps
+        instead of 332), and bhp\_1m 3 instead of 7.
+\end{itemize}
+
 \subsection{Conclusions}
 
 \begin{enumerate}
@@ -2025,11 +2064,13 @@ SysCPR, BiCGStab+ILU0 & 6.7 & 0.071 & 6.4 & 0.087 \\
   \item The GPU pays off at scale.  On x20 (281k cells), System CPR on the
         GPU beats CPRW on the CPU by 13\,\% with the defaults and by
         20\,\% with Hypre \code{post\_smooth=0}.  Below 50k cells it is
-        slower than CPRW.
+        slower than CPRW.  On the x20 fishbone decks it is only
+        about even with CPRW BiCGStab ($-14$ to $+9\,\%$).
   \item On the CPU, CPRW stays faster on norne and x20.  System CPR saves
         iterations, but its Hypre CPU coarse solve makes each iteration
         1.5--3.3$\times$ more expensive.
-  \item GMRES(40) is the outer solver to use.  UMFPACK or cyclic reduction
+  \item GMRES(40) is the outer solver to use for System CPR (for CPRW,
+        BiCGStab(40) wins on the x20 fishbone decks).  UMFPACK or cyclic reduction
         is the well solve, and the per-well solve has no overhead.
   \item Stage~0 gives no gain (confirms November).
   \item GPU Hypre is not deterministic (1--3\,\% with GMRES), so GPU
@@ -2103,7 +2144,9 @@ writing unless stated.
   \item Consider \code{post\_smooth=0} as the Hypre default: it was faster
         on msw1, norne and x20, on CPU and GPU (1 repeat).
   \item Reduce the Hypre CPU cost per iteration (3.3$\times$ CPRW on x20):
-        setup reuse, CPU-tuned BoomerAMG parameters.
+        setup reuse, CPU-tuned BoomerAMG parameters.  Setup reuse matters on
+        the GPU too: on the x20 fishbone decks the GPU linear setup is
+        1.4--1.9$\times$ CPRW's.
   \item Investigate the GPU Newton failure on SECTOR01\_MSW1 (day 751).
 \end{itemize}
 

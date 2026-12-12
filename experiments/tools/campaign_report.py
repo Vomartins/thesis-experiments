@@ -37,6 +37,7 @@ RUNS = {
     "well": RES / "benchmark/well_solver/20261208_002218",
     "well_x20": RES / "benchmark/well_solver/20261209_004109",
     "convergence": RES / "benchmark/convergence/20261208_031412",
+    "fishbone_x20": RES / "benchmark/fishbone_x20/20261212_014030",
 }
 
 INT = {"exit", "rep", "timesteps", "timesteps_wasted", "linearizations", "linearizations_wasted",
@@ -70,7 +71,8 @@ WELL = {"umfpack": "UMFPACK", "cr": "cyclic red.", "p2ioilu0": "ILU0 (1 appl.)",
         "loopilu0m3": "ILU0, 3 sweeps", "loopilu0m10": "ILU0, 10 sweeps",
         "loopilu0m20": "ILU0, 20 sweeps", "bicgstabilu0": "BiCGStab+ILU0", "-": "--"}
 OUTER = {"gmres": "GMRES", "fgmres": "FGMRES", "bicgstab": "BiCGStab"}
-DECK_ORDER = ["spe1", "nowells", "shutall", "msw1", "msw3d", "ml8s2", "norne", "norne2b", "x20"]
+DECK_ORDER = ["spe1", "nowells", "shutall", "msw1", "msw3d", "ml8s2", "norne", "norne2b", "x20",
+              "x20ml8bhp_1m", "x20ml8s2", "x20ml8s1"]
 
 
 def parse(cfg):
@@ -396,6 +398,79 @@ def sec_well():
     ])
 
 
+FISH_DECK = {"x20ml8bhp_1m": r"bhp\_1m", "x20ml8s2": "s2", "x20ml8s1": "s1"}
+
+
+def fish_label(d, acc):
+    if d["prec"] == "cprw":
+        label = "CPRW" + (" BiCGStab(40)" if d["outer"].startswith("BiCGStab") else "")
+    else:
+        label = " ".join(["SysCPR", {"amg": "AMG"}.get(d["coarse"], COARSE[d["coarse"]])]
+                         + [x.replace("_", r"\_") for x in d["flags"]])
+    return f"{label} ({acc.upper()})"
+
+
+def sec_fishbone():
+    run = RUNS["fishbone_x20"]
+    rows = load(run)
+    body = []
+    for i, deck in enumerate(sorted({r["deck"] for r in rows}, key=deck_key)):
+        if i:
+            body.append(r"\midrule")
+        rs = sorted((r for r in rows if r["deck"] == deck), key=lambda r: axes_sort(r["config"], r["acc"]))
+        best = min(r["simulation_s"] for r in rs)
+        for j, r in enumerate(rs):
+            d = parse(r["config"])
+            prt = next((run / deck / f"{r['config']}_{r['acc']}_r{r['rep']}").glob("*.PRT"))
+            cuts = prt.read_text(errors="replace").lower().count("chopp")
+            sim = f(r["simulation_s"])
+            if r["simulation_s"] == best:
+                sim = r"\textbf{" + sim + "}"
+            body.append(" & ".join([
+                FISH_DECK[deck] if j == 0 else "", fish_label(d, r["acc"]), str(r["timesteps"]), str(cuts),
+                n(r["newton"], r["newton_wasted"]), n(r["linear"], r["linear_wasted"]),
+                f(r["linear_setup_s"]), f(r["linear_solve_s"]), sim,
+                f(r["ms_per_linear_it"], 2)]) + r" \\")
+    return "\n".join([
+        r"\section{Benchmark: x20 fishbone decks}\label{sec:fishbone}",
+        info(run, "benchmark/fishbone_x20"),
+        r"The stress decks of the System-CPRW paper (\path{experiments/stress_case}): SECTOR01X20 "
+        r"(281\,080 cells) with 8 fishbone multilateral MSW producers (32 branches). "
+        r"\texttt{x20ml8bhp\_1m}: all producers on BHP from the start, 1 month; "
+        r"\texttt{x20ml8s2}, \texttt{x20ml8s1}: rate to BHP, 24 months, 2 and 1 cells per "
+        r"segment. Same decks as the paper apart from include paths. System CPR with Hypre on the "
+        r"GPU (with and without \texttt{ps0}), System CPR with Dune AMG and the CPRW pressure stage "
+        r"on the CPU (close to the paper's \texttt{system\_cprw\_noid}), and CPRW with GMRES(40) "
+        r"and BiCGStab(40). Smoother DILU, UMFPACK well solve (the wells are branched, so ILU0 is "
+        r"not exact and cyclic reduction falls back to UMFPACK), tol 0.005. Built with the AMG "
+        r"reuse fix. 1 repeat.",
+        "",
+        r"\begin{itemize}",
+        r"\item GPU System CPR against CPRW BiCGStab(40), the fastest CPU method: $-$14\,\% "
+        r"(x20ml8s1, \texttt{ps0}) to +5--9\,\% (x20ml8s2, x20ml8bhp\_1m). No consistent win, "
+        r"unlike on x20 (Section~\ref{sec:coarse}), and the better GPU variant depends on the deck.",
+        r"\item The GPU linear setup takes 1.4--1.9$\times$ CPRW's: Hypre redoes its setup on every "
+        r"linear solve, while CPRW reuses its AMG for 30 solves. The solve times are close.",
+        r"\item CPRW BiCGStab(40) is 9--20\,\% faster than CPRW GMRES(40) on these decks, the "
+        r"opposite of x20 (Table~\ref{tab:coarse}).",
+        r"\item CPU System CPR (\texttt{addwells\_rowsum}) needs 11--14\,\% fewer linear "
+        r"iterations than CPRW GMRES on the 24-month decks with similar cuts, but costs 91--97 "
+        r"against 59--62\,ms per iteration, so it is 20--39\,\% slower.",
+        r"\item The paper's CPRW configuration differs from \texttt{cprw\_paroverilu0\_amg\_bicgstab40} "
+        r"only in maxiter (20 vs 40). In the paper, CPRW on x20ml8s2 took 332 steps with 62 cuts "
+        r"(Newton 1988, linear 7806); with maxiter 40, 219 steps with 11 cuts (1833, 6640). On "
+        r"x20ml8bhp\_1m the cuts drop from 7 to 3. Times are not comparable (different machine).",
+        r"\end{itemize}",
+        "",
+        table(r"x20 fishbone decks (x20ml8bhp\_1m, x20ml8s2, x20ml8s1), 1 repeat. GMRES(40) unless marked BiCGStab(40); AMG: Dune AMG. Cuts: time-step chops; Setup: linear setup time. "
+              r"Fastest simulation time per deck (any accelerator) in bold.",
+              "tab:fishbone", "llrrrrrrrr",
+              r"Deck & Configuration & Steps & Cuts & Newton (w.) & "
+              r"Linear (w.) & Setup & LS [s] & Sim. [s] & ms/it", body,
+              size=r"\scriptsize\setlength{\tabcolsep}{2.5pt}"),
+    ])
+
+
 def sec_convergence():
     run = RUNS["convergence"]
     rows = {(r["deck"], r["config"]): r for r in load(run)}
@@ -714,7 +789,7 @@ runs' summary files.
            r"build type " + m["build type"] + r", Hypre 2.32 patched for wave32 "
            r"(\path{install/hypre-w32-nounified}). All runs of this document used the same "
            r"opm-simulators commit, except the Dune AMG rerun of the coarse-solver benchmark, "
-           r"which adds the AMG reuse fix (Section~\ref{sec:coarse}); the opm-syssolver "
+           r"and the x20 fishbone benchmark, which add the AMG reuse fix (Sections~\ref{sec:coarse} and~\ref{sec:fishbone}); the opm-syssolver "
            r"commits differ only in experiment definitions and tools.",
            r"\item Runner: \texttt{experiments/run.sh}, flow options \path{" + m["flow options"] + r"}. Configurations are generated from their names "
            r"(\texttt{experiments/configs/make-configs.sh}): "
@@ -727,7 +802,8 @@ runs' summary files.
            r"not used). Repeats are interleaved and the median is reported.",
            r"\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); "
            r"coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and "
-           r"coarse\_solver without the ILU0 coarse solve.",
+           r"coarse\_solver without the ILU0 coarse solve; fishbone\_x20 (x20 fishbone decks, "
+           r"12 Dec, with the AMG reuse fix) 1 repeat.",
            r"\end{itemize}",
            "",
            r"\paragraph{Columns of the benchmark tables.} Newton and Linear: iterations, with the "
@@ -743,7 +819,7 @@ runs' summary files.
            r"\part*{Validations}\addcontentsline{toc}{part}{Validations}",
            sec_cpu_gpu(), sec_cpu_gpu_hypre(), sec_well_solve(), sec_solution(),
            r"\clearpage\part*{Benchmarks}\addcontentsline{toc}{part}{Benchmarks}",
-           sec_outer(), sec_coarse(), sec_well(), sec_convergence(),
+           sec_outer(), sec_coarse(), sec_well(), sec_fishbone(), sec_convergence(),
            r"\end{document}"]
     out = ROOT / "claude-docs/benchmarks-december-26.tex"
     out.write_text("\n".join(doc) + "\n")

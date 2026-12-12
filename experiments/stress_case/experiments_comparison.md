@@ -171,3 +171,24 @@ against the stale runs `20261208_022506` / `20261208_211006`:
   but is still 27% slower in wall time. The gap is now per-iteration cost (93 vs 60 ms per linear iteration),
   not iteration count. The November statement that CPRW beats system_cpr on x20 CPU still holds, by a smaller
   margin (211 s vs 268 s, was 215 s vs 342 s).
+
+**x20 fishbone decks** (`benchmark/fishbone_x20`, run `20261212_014030`, fixed build, 1 repeat). Full table in
+`experiments/benchmark/fishbone_x20/README.md`. The decks are the paper's (only the include paths differ). Wall s
+(cuts):
+
+| Config | bhp_1m | s2 (24 months) | s1 (24 months) |
+|---|---|---|---|
+| CPRW BiCGStab(40), CPU | **424** (3) | **1430** (11) | 1609 (17) |
+| CPRW GMRES(40), CPU | 507 (2) | 1641 (9) | 1755 (10) |
+| System CPR, Dune AMG, ps0 addwells rowsum, CPU | 705 (7) | 1969 (10) | 2143 (13) |
+| System CPR, Hypre, GPU | 450 (5) | 1499 (10) | 1678 (15) |
+| System CPR, Hypre ps0, GPU | 445 (4) | 1561 (19) | **1383** (12) |
+
+- **maxiter.** The paper's `cprw.json` differs from our `cprw_paroverilu0_amg_bicgstab40` only in maxiter (20 vs 40).
+  On s2, maxiter 40 cuts the chops from 62 to 11 and the steps from 332 to 219. On bhp_1m it cuts the chops from 7
+  to 3. This confirms point (f) above: many of the paper's cuts are linear failures that maxiter 40 avoids.
+- **GPU.** Against CPRW BiCGStab(40), GPU System CPR ranges from -14% (s1, ps0) to +5-9% (s2, bhp_1m): no clear win,
+  unlike on Sector-MSW (-18%). Its linear setup is 1.4-1.9x CPRW's, because Hypre redoes its setup on every solve.
+- **CPU System CPR** (≈ `system_cprw_noid` with GMRES) needs 11-14% fewer linear iterations than CPRW GMRES on s2 and s1, with similar
+  cuts. It is still 20-39% slower, at 91-97 ms per iteration against 59-62 ms. With maxiter 40, CPRW no longer
+  suffers the many cuts that made `system_cprw_noid_fgmres` beat `cprw_fgmres` in the paper's (pre-fix) 24-month run.
