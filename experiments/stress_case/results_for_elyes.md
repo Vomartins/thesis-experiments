@@ -38,7 +38,10 @@ small decks (msw1, ml8s2, Norne) the changes were smaller and went both ways (-1
 
 Your handoff lists "fixed versus variable inner operator" as an open control. Our `well_solver` benchmark has the
 fixed side: stationary well solves that are a fixed linear operator, so they run under GMRES or BiCGStab without a
-flexible outer method. Linear iterations (wall time in s), CPU:
+flexible outer method. Preconditioner: our System CPR (`system_cpr`, reservoir-only pressure stage, not
+System-CPRW), DILU reservoir smoother, Hypre BoomerAMG pressure solve, GMRES(40), tol 0.005; only the well solve
+varies (configs `syscpr_dilu_hypre_<well>_gmres40`, runs of 8-9 Dec, before the reuse fix, which does not affect
+Hypre). Linear iterations (wall time in s), CPU:
 
 | Well solve | msw1 | ml8s2 | norne | x20 |
 |---|---|---|---|---|
