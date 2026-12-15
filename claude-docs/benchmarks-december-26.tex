@@ -16,7 +16,7 @@
 
 \title{System CPR Validations and Benchmarks:\\December 2026 Campaign}
 \author{OPM System Solver --- \texttt{opm-syssolver}}
-\date{6--12 December 2026}
+\date{6--15 December 2026}
 
 \begin{document}
 \maketitle
@@ -33,11 +33,11 @@ runs' summary files.
 
 \begin{itemize}
 \item Hardware: AMD Ryzen 9 7900 12-Core Processor, AMD Radeon PRO W7900 (HIP, gfx1100). One MPI process, \path{--threads-per-process=1}.
-\item Code: opm-simulators \path{dev/system-cpr@5cb16751c} (integration branch: GPU system solver + per-well solve + device well solve + stage~0), opm-common \path{syssolver@5ad8d4e95}, opm-grid \path{HEAD@4536a120}, build type Release, Hypre 2.32 patched for wave32 (\path{install/hypre-w32-nounified}). All runs of this document used the same opm-simulators commit, except the Dune AMG rerun of the coarse-solver benchmark, and the x20 fishbone benchmark, which add the AMG reuse fix (Sections~\ref{sec:coarse} and~\ref{sec:fishbone}); the opm-syssolver commits differ only in experiment definitions and tools.
+\item Code: opm-simulators \path{dev/system-cpr@5cb16751c} (integration branch: GPU system solver + per-well solve + device well solve + stage~0), opm-common \path{syssolver@5ad8d4e95}, opm-grid \path{HEAD@4536a120}, build type Release, Hypre 2.32 patched for wave32 (\path{install/hypre-w32-nounified}). All runs of this document used the same opm-simulators commit, except the Dune AMG rerun of the coarse-solver benchmark, the x20 fishbone benchmark and the System-CPRW paper runs, which add the AMG reuse fix (Sections~\ref{sec:coarse}, \ref{sec:fishbone} and~\ref{sec:paper}); the opm-syssolver commits differ only in experiment definitions and tools.
 \item Runner: \texttt{experiments/run.sh}, flow options \path{--enable-ecl-output=false --matrix-add-well-contributions=false --output-extra-convergence-info=steps,iterations,performance --threads-per-process=1}. Configurations are generated from their names (\texttt{experiments/configs/make-configs.sh}): \path{<prec>_<smoother>_<coarse>_<well>_<outer><maxit>[_flags]}; common defaults tol 0.005, GMRES(40), DILU smoother, UMFPACK well solve.
-\item Decks: spe1, nowells, shutall (SPE1 variants), msw1 (SECTOR01 with two long single-branch MSWs), msw3d, ml8s2 (SECTOR01 with 8 fishbone multilateral MSWs, from ElyesAhmed/msw-models@d1464ed), norne, norne2b, x20 (SECTOR01X20, 281\,080 cells).
+\item Decks: spe1, nowells, shutall (SPE1 variants), msw1 (SECTOR01 with two long single-branch MSWs), msw3d, ml8s2 (SECTOR01 with 8 fishbone multilateral MSWs, from ElyesAhmed/msw-models@d1464ed), norne, norne2b, x20 (SECTOR01X20, 281\,080 cells); for the paper runs also spe9 and ml8s1 (as ml8s2 with one cell per segment).
 \item Benchmarks run one case at a time; validations 4 at a time (their timings are not used). Repeats are interleaved and the median is reported.
-\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and coarse\_solver without the ILU0 coarse solve; fishbone\_x20 (x20 fishbone decks, 12 Dec, with the AMG reuse fix) 1 repeat.
+\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and coarse\_solver without the ILU0 coarse solve; fishbone\_x20 (x20 fishbone decks, 12 Dec, with the AMG reuse fix) 1 repeat; the System-CPRW paper runs (15 Dec) 3 repeats.
 \end{itemize}
 
 \paragraph{Columns of the benchmark tables.} Newton and Linear: iterations, with the wasted ones (in failed time steps, already included in the total) in parentheses; no parentheses means nothing was wasted. LS: linear solve time; Sim.: simulation time (wall time of the time loop); ms/it: linear solve time per linear iteration. All times in seconds.
@@ -606,6 +606,141 @@ msw3d & CPRW & -- & GMRES(100) & 105 & 601 & 105 & 5.7 & 8 & 0 & 0.061 \\
  & SysCPR & UMFPACK & GMRES(100) & 105 & 751 & 105 & 7.2 & 9 & 0 & 0.112 \\
  & SysCPR & ILU0, 3 sweeps & GMRES(100) & 105 & 751 & 105 & 7.2 & 9 & 0 & 0.112 \\
  & SysCPR & BiCGStab+ILU0 & FGMRES(100) & 105 & 671 & 105 & 6.4 & 8 & 0 & 0.087 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\clearpage\part*{System-CPRW paper runs}\addcontentsline{toc}{part}{System-CPRW paper runs}
+
+\section{The System-CPRW paper's configurations}\label{sec:paper}
+\noindent{\footnotesize Run \path{paper/cg_system_cprw/20261215_152513}, 2026-12-15 15:25; opm-simulators \texttt{dev/system-cpr@8284929e6}, opm-syssolver \texttt{main@91d8a79}; repeats/jobs 3 / 1. Report: \path{experiments/paper/cg_system_cprw/RESULTS.md}.}
+
+Physics validation and stage-0 evidence for E.~Ahmed's System-CPRW paper, with the paper's own settings rather than ours. The four solver configurations are the paper's JSON files, copied unchanged (sha256 checked against his \texttt{MANIFEST.md}): CPR, CPRW, System-CPR and System-CPRW. All use BiCGStab with tolerance 0.005 and at most 20 iterations, the block-ILU0 smoother (\texttt{paroverilu0}), the Dune AMG coarse solve and the UMFPACK well solve. System-CPRW is \texttt{system\_cpr} with the CPRW pressure stage (\texttt{add\_wells}, \texttt{contract\_d} coarse diagonal, identity row for pressure-controlled wells). Stage~0 (\texttt{leading\_well\_solve}) is added to System-CPR and System-CPRW, with nothing else changed. Decks: SPE9 (\texttt{SPE9\_CUM.DATA}: \texttt{SPE9.DATA} with cumulative summary vectors added, output only), Norne, Sector-MSW (= x20) and the two fishbone decks ml8s1 and ml8s2 (8 fishbone MSW producers; one or two cells per segment, so 224 or 128 segments, same 209 connections). ECL output on, CPU, one run at a time. All 90 runs exit 0, and the three repeats give identical iteration counts and cuts.
+
+Steps count time-step attempts, failed ones included (OPM's \texttt{Number of timesteps}, as in Elyes's tables). Cuts are the failed attempts, counted in the \texttt{INFOSTEP} file (OPM's own wasted-timestep count is always 0).
+
+\begin{itemize}
+\item \textbf{Cross-check.} SPE9 reproduces Elyes's counts exactly for all four methods. On the other decks the linear iterations differ by $-$7.8 to +7.0\,\%, because his code is upstream \texttt{04f48b499} (about 10 Nov 2026) and ours upstream of 24 Oct plus our branches. Comparisons must stay within one set of runs.
+\item \textbf{Physics.} Each system method is within 0.1\,\% of its classic counterpart (System-CPR against CPR, System-CPRW against CPRW) on every deck, with and without stage~0; the largest final field difference is 0.098\,\% (ml8s2). Against CPRW, CPR and System-CPR exceed 0.1\,\% on ml8s2 only (0.15--0.28\,\%). Classic CPR, which is upstream code, does so as well, so this is the spread between the two pressure stages, not an effect of the system formulation.
+\item \textbf{Early time.} The largest difference over time, 15.9\,\% (System-CPR against CPR on ml8s1), is FWPT at the first report step (day 31): 395.8 against 470.6\,sm$^3$, divided by a cumulative that ends at $3.73\cdot10^6$\,sm$^3$. It falls to 0.57\,\% at step~2 and 0.015\,\% at the end. FOPT is identical at day 31 (oil-rate control) and FWIT throughout. The real early difference is gas: FGPT 2.7\,\% at day 31 ($2.094\cdot10^8$ against $2.152\cdot10^8$\,sm$^3$), 0.38\,\% at step~2, 0.011\,\% at the end, most likely from the different time steps of the two methods in the first month.
+\item \textbf{Stage 0} gives no consistent gain: System-CPRW $-$0.1 to +3.6\,\% linear iterations and $-$1.1 to +4.0\,\% wall time; System-CPR $-$2.3\,\% (Norne) to +7.4\,\% (ml8s1) linear iterations and $-$1.7 to +5.9\,\% wall time. The largest wall-time spread over the repeats is 3.5\,\%; the iteration changes are exact.
+\item \textbf{System-CPRW against CPRW} with these settings: $-$3.3 to +0.7\,\% linear iterations and $-$2.6 to +0.8\,\% wall time on Norne, Sector-MSW and the fishbone decks, identical on SPE9. On the CPU and with Dune AMG the two cost about the same.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\scriptsize\setlength{\tabcolsep}{3pt}
+\caption{Paper runs, all configurations, CPU, median of 3. Elyes: steps / Newton / linear from his fixed build (\texttt{D\_B\_*}; \texttt{B\_*} for CPR and CPRW where \texttt{D\_B} has no row); $\Delta$: our linear iterations against his. Wall: wall time of the run.}
+\label{tab:paperruns}
+\begin{tabular}{llrrrlrrr}
+\toprule
+Deck & Method & Steps (cuts) & Newton & Linear & Elyes & $\Delta$ lin. & LS [s] & Wall [s] \\
+\midrule
+SPE9 & CPRW & 93 (0) & 237 & 392 & 93 / 237 / 392 & same & 2.2 & 6.2 \\
+ & CPR & 93 (0) & 233 & 847 & 93 / 233 / 847 & same & 3.0 & 6.9 \\
+ & System-CPR & 93 (0) & 233 & 846 & 93 / 233 / 846 & same & 3.1 & 7.0 \\
+ & System-CPRW & 93 (0) & 237 & 392 & 93 / 237 / 392 & same & 2.2 & 6.2 \\
+ & System-CPR + stage 0 & 93 (0) & 233 & 846 & -- & -- & 3.1 & 7.0 \\
+ & System-CPRW + stage 0 & 93 (0) & 237 & 392 & -- & -- & 2.2 & 6.2 \\
+\midrule
+Norne & CPRW & 353 (0) & 1\,301 & 2\,289 & 350 / 1270 / 2245 & +2.0\,\% & 77.4 & 234.4 \\
+ & CPR & 363 (0) & 1\,473 & 4\,182 & 365 / 1474 / 4191 & $-$0.2\,\% & 112.6 & 275.7 \\
+ & System-CPR & 364 (0) & 1\,478 & 4\,256 & 367 / 1475 / 4191 & +1.6\,\% & 112.1 & 272.5 \\
+ & System-CPRW & 349 (0) & 1\,270 & 2\,214 & 355 / 1281 / 2299 & $-$3.7\,\% & 76.4 & 228.3 \\
+ & System-CPR + stage 0 & 360 (0) & 1\,442 & 4\,156 & -- & -- & 109.8 & 267.8 \\
+ & System-CPRW + stage 0 & 349 (0) & 1\,270 & 2\,212 & -- & -- & 76.5 & 227.6 \\
+\midrule
+Sector-MSW & CPRW & 40 (1) & 305 & 820 & 42 / 307 / 783 & +4.7\,\% & 110.0 & 219.5 \\
+ & CPR & 40 (0) & 291 & 801 & 39 / 297 / 826 & $-$3.0\,\% & 106.4 & 210.7 \\
+ & System-CPR & 40 (0) & 291 & 801 & 39 / 305 / 869 & $-$7.8\,\% & 110.1 & 216.3 \\
+ & System-CPRW & 40 (1) & 304 & 826 & 42 / 307 / 782 & +5.6\,\% & 111.9 & 221.3 \\
+ & System-CPR + stage 0 & 40 (0) & 291 & 801 & -- & -- & 109.8 & 215.2 \\
+ & System-CPRW + stage 0 & 40 (1) & 304 & 828 & -- & -- & 112.2 & 222.1 \\
+\midrule
+ml8s1 & CPRW & 107 (5) & 893 & 1\,690 & 108 / 893 / 1674 & +1.0\,\% & 19.4 & 42.7 \\
+ & CPR & 101 (2) & 809 & 1\,790 & -- & -- & 18.8 & 40.0 \\
+ & System-CPR & 104 (2) & 813 & 1\,705 & -- & -- & 19.1 & 40.7 \\
+ & System-CPRW & 107 (3) & 858 & 1\,637 & 102 / 840 / 1555 & +5.3\,\% & 19.7 & 42.3 \\
+ & System-CPR + stage 0 & 103 (2) & 855 & 1\,832 & -- & -- & 20.8 & 43.1 \\
+ & System-CPRW + stage 0 & 106 (2) & 830 & 1\,662 & -- & -- & 19.8 & 41.8 \\
+\midrule
+ml8s2 & CPRW & 100 (4) & 842 & 1\,800 & 99 / 818 / 1682 & +7.0\,\% & 19.1 & 39.7 \\
+ & CPR & 106 (4) & 863 & 1\,939 & -- & -- & 19.9 & 41.1 \\
+ & System-CPR & 112 (5) & 894 & 2\,027 & -- & -- & 21.0 & 43.0 \\
+ & System-CPRW & 97 (4) & 822 & 1\,755 & 102 / 836 / 1695 & +3.5\,\% & 19.1 & 39.1 \\
+ & System-CPR + stage 0 & 110 (5) & 913 & 1\,998 & -- & -- & 21.5 & 43.5 \\
+ & System-CPRW + stage 0 & 102 (5) & 840 & 1\,819 & -- & -- & 20.0 & 40.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\scriptsize\setlength{\tabcolsep}{3pt}
+\caption{Paper runs, physics: largest difference of the field cumulatives (FOPT, FWPT, FGPT, FWIT, FGIT) and of the well cumulatives at the last report step, in \% of the field cumulative, repeat~1. Counterpart: CPR for System-CPR, CPRW for System-CPRW. Pass: within 0.1\,\%; failures in bold.}
+\label{tab:paperphysics}
+\begin{tabular}{llrrrr}
+\toprule
+ & & \multicolumn{2}{c}{Against counterpart} & \multicolumn{2}{c}{Against CPRW} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Deck & Method & Field & Wells & Field & Wells \\
+\midrule
+SPE9 & CPR & -- & -- & 0.0057 & 0.0058 \\
+ & System-CPR & 0.0000 & 0.0000 & 0.0057 & 0.0058 \\
+ & System-CPR + stage 0 & 0.0000 & 0.0000 & 0.0057 & 0.0058 \\
+ & System-CPRW & 0.0000 & 0.0000 & 0.0000 & 0.0000 \\
+ & System-CPRW + stage 0 & 0.0000 & 0.0000 & 0.0000 & 0.0000 \\
+\midrule
+Norne & CPR & -- & -- & 0.0144 & 0.0125 \\
+ & System-CPR & 0.0228 & 0.0075 & 0.0285 & 0.0200 \\
+ & System-CPR + stage 0 & 0.0200 & 0.0095 & 0.0142 & 0.0080 \\
+ & System-CPRW & 0.0387 & 0.0221 & 0.0387 & 0.0221 \\
+ & System-CPRW + stage 0 & 0.0387 & 0.0221 & 0.0387 & 0.0221 \\
+\midrule
+Sector-MSW & CPR & -- & -- & 0.0094 & 0.0208 \\
+ & System-CPR & 0.0000 & 0.0000 & 0.0094 & 0.0208 \\
+ & System-CPR + stage 0 & 0.0000 & 0.0000 & 0.0094 & 0.0208 \\
+ & System-CPRW & 0.0004 & 0.0004 & 0.0004 & 0.0004 \\
+ & System-CPRW + stage 0 & 0.0004 & 0.0004 & 0.0004 & 0.0004 \\
+\midrule
+ml8s1 & CPR & -- & -- & 0.0473 & 0.0445 \\
+ & System-CPR & 0.0465 & 0.0304 & 0.0938 & 0.0580 \\
+ & System-CPR + stage 0 & 0.0400 & 0.0480 & 0.0873 & 0.0640 \\
+ & System-CPRW & 0.0485 & 0.0211 & 0.0485 & 0.0211 \\
+ & System-CPRW + stage 0 & 0.0486 & 0.0228 & 0.0486 & 0.0228 \\
+\midrule
+ml8s2 & CPR & -- & -- & \textbf{0.1495} & \textbf{0.2693} \\
+ & System-CPR & 0.0982 & 0.0356 & \textbf{0.2097} & \textbf{0.2820} \\
+ & System-CPR + stage 0 & 0.0745 & 0.0297 & \textbf{0.2239} & \textbf{0.2812} \\
+ & System-CPRW & 0.0839 & 0.0232 & 0.0839 & 0.0232 \\
+ & System-CPRW + stage 0 & 0.0395 & 0.0194 & 0.0395 & 0.0194 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\scriptsize\setlength{\tabcolsep}{3pt}
+\caption{Paper runs, stage~0: each method without $\to$ with the leading well solve, CPU, median of 3. $\Delta$: change with stage~0. Linear-solve times in Table~\ref{tab:paperruns}.}
+\label{tab:paperstage0}
+\begin{tabular}{llrrrrrr}
+\toprule
+Deck & Method & Steps (cuts) & Newton & Linear & $\Delta$ lin. & Wall [s] & $\Delta$ wall \\
+\midrule
+SPE9 & System-CPR & 93 (0) $\to$ 93 (0) & 233 $\to$ 233 & 846 $\to$ 846 & +0.0\,\% & 7.0 $\to$ 7.0 & $-$0.1\,\%  \\
+ & System-CPRW & 93 (0) $\to$ 93 (0) & 237 $\to$ 237 & 392 $\to$ 392 & +0.0\,\% & 6.2 $\to$ 6.2 & $-$0.9\,\%  \\
+\midrule
+Norne & System-CPR & 364 (0) $\to$ 360 (0) & 1\,478 $\to$ 1\,442 & 4\,256 $\to$ 4\,156 & $-$2.3\,\% & 272.5 $\to$ 267.8 & $-$1.7\,\%  \\
+ & System-CPRW & 349 (0) $\to$ 349 (0) & 1\,270 $\to$ 1\,270 & 2\,214 $\to$ 2\,212 & $-$0.1\,\% & 228.3 $\to$ 227.6 & $-$0.3\,\%  \\
+\midrule
+Sector-MSW & System-CPR & 40 (0) $\to$ 40 (0) & 291 $\to$ 291 & 801 $\to$ 801 & +0.0\,\% & 216.3 $\to$ 215.2 & $-$0.5\,\%  \\
+ & System-CPRW & 40 (1) $\to$ 40 (1) & 304 $\to$ 304 & 826 $\to$ 828 & +0.2\,\% & 221.3 $\to$ 222.1 & +0.4\,\%  \\
+\midrule
+ml8s1 & System-CPR & 104 (2) $\to$ 103 (2) & 813 $\to$ 855 & 1\,705 $\to$ 1\,832 & +7.4\,\% & 40.7 $\to$ 43.1 & +5.9\,\%  \\
+ & System-CPRW & 107 (3) $\to$ 106 (2) & 858 $\to$ 830 & 1\,637 $\to$ 1\,662 & +1.5\,\% & 42.3 $\to$ 41.8 & $-$1.1\,\%  \\
+\midrule
+ml8s2 & System-CPR & 112 (5) $\to$ 110 (5) & 894 $\to$ 913 & 2\,027 $\to$ 1\,998 & $-$1.4\,\% & 43.0 $\to$ 43.5 & +1.1\,\%  \\
+ & System-CPRW & 97 (4) $\to$ 102 (5) & 822 $\to$ 840 & 1\,755 $\to$ 1\,819 & +3.6\,\% & 39.1 $\to$ 40.7 & +4.0\,\%  \\
 \bottomrule
 \end{tabular}
 \end{table}

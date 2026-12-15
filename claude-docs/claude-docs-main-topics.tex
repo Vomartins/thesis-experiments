@@ -1739,7 +1739,7 @@ variants and the maxiter-20 Norne runs show the same pattern.
 \label{sec:benchdec}
 % ===================================================================
 
-Campaign of 6--8 December 2026 (with additions up to 12 December), after the reorganization of the experiments
+Campaign of 6--8 December 2026 (with additions up to 15 December), after the reorganization of the experiments
 (one source stack, generated configs, one runner; see
 \code{numerical-experiments-tutorial.tex}).  Full tables, run IDs and commits
 are in \code{benchmarks-december-26.tex}.  Each subsection below is meant to
@@ -2057,6 +2057,50 @@ Hypre, ps0 & GPU & 439.2 (4) & 1554.6 (19) & \textbf{1376.6} (12) \\
         instead of 332), and bhp\_1m 3 instead of 7.
 \end{itemize}
 
+\subsection{System-CPRW paper runs (15 December)}
+
+Physics and stage-0 evidence for the System-CPRW paper, with the paper's own
+configurations (Elyes's JSON files unchanged): BiCGStab, tol 0.005, maxiter
+20, block-ILU0 smoother, Dune AMG, UMFPACK well solve; CPU, median of 3,
+build with the AMG reuse fix.  Largest final cumulative difference (field)
+of each system method against its classic counterpart, and the change of
+linear iterations with stage~0:
+
+\begin{center}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{Physics, final [\%]} & \multicolumn{2}{c}{Stage 0, $\Delta$ linear} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Deck & Sys-CPR vs CPR & Sys-CPRW vs CPRW & Sys-CPR & Sys-CPRW \\
+\midrule
+SPE9 & 0.0000 & 0.0000 & $+0.0\,\%$ & $+0.0\,\%$ \\
+Norne & 0.0228 & 0.0387 & $-2.3\,\%$ & $-0.1\,\%$ \\
+Sector-MSW (x20) & 0.0000 & 0.0004 & $+0.0\,\%$ & $+0.2\,\%$ \\
+ml8s1 & 0.0465 & 0.0485 & $+7.4\,\%$ & $+1.5\,\%$ \\
+ml8s2 & 0.0982 & 0.0839 & $-1.4\,\%$ & $+3.6\,\%$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent\textbf{Take-away:}
+\begin{itemize}[nosep]
+  \item The system formulation does not change the solution: every system
+        method is within 0.1\,\% of its classic counterpart, with and without
+        stage~0.  Against CPRW, CPR and System-CPR exceed 0.1\,\% on ml8s2
+        only (0.15--0.28\,\%); upstream CPR does too, so that is the spread
+        between the two pressure stages.
+  \item Over time the differences are larger only at the first report step
+        of the fishbone decks: FWPT 15.9\,\% of a tiny cumulative (75\,sm$^3$),
+        FGPT 2.7\,\%, both below 0.02\,\% at the end.
+  \item Stage~0 gives no gain: $-2.3$ to $+7.4\,\%$ linear iterations,
+        $-1.7$ to $+5.9\,\%$ wall time (repeat spread $\leq 3.5\,\%$).
+  \item System-CPRW costs about the same as CPRW on the CPU ($-2.6$ to
+        $+0.8\,\%$ wall time).  SPE9 matches Elyes's counts exactly; the
+        other decks differ by up to 8\,\% (older upstream base), so the paper
+        should not mix his runs with ours.
+\end{itemize}
+
 \subsection{Conclusions}
 
 \begin{enumerate}
@@ -2072,7 +2116,11 @@ Hypre, ps0 & GPU & 439.2 (4) & 1554.6 (19) & \textbf{1376.6} (12) \\
   \item GMRES(40) is the outer solver to use for System CPR (for CPRW,
         BiCGStab(40) wins on the x20 fishbone decks).  UMFPACK or cyclic reduction
         is the well solve, and the per-well solve has no overhead.
-  \item Stage~0 gives no gain (confirms November).
+  \item Stage~0 gives no gain (confirms November), also with the System-CPRW
+        paper's configurations.
+  \item With the paper's configurations, System-CPR and System-CPRW
+        reproduce the production of CPR and CPRW within 0.1\,\% on all five
+        decks.
   \item GPU Hypre is not deterministic (1--3\,\% with GMRES), so GPU
         timings need repeats.
 \end{enumerate}
