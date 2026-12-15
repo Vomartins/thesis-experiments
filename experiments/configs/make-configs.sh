@@ -31,6 +31,12 @@
 #             perwell  per_well_solve (one well solver per well)
 #             v2       outer solver verbosity 2 (residual history in the log)
 #             tol<x>   outer tolerance x instead of 0.005, e.g. tol1e-6
+#
+#   paper_<cpr|cprw|syscpr|syscprw>[_stage0]
+#             the System-CPRW paper's configs (E. Ahmed), copied unchanged to
+#             base/paper/: BiCGStab(20), tol 0.005, paroverilu0, Dune AMG.
+#             syscpr = system_cpr.json, syscprw = system_cprw.json; the only
+#             flag is stage0, for syscpr and syscprw
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -47,6 +53,19 @@ program() {
     IFS=_ read -ra f <<< "${name}"
     prec=${f[0]}
     case ${prec} in
+        paper)
+            [ ${#f[@]} -ge 2 ] || die "${name}: paper needs a method"
+            case ${f[1]} in
+                cpr|cprw) echo "${BASE}/paper/${f[1]}.json" ;;
+                syscpr|syscprw) echo "${BASE}/paper/system_${f[1]#sys}.json" ;;
+                *) die "${name}: unknown paper method '${f[1]}'" ;;
+            esac
+            for flag in "${f[@]:2}"; do
+                [[ ${flag} == stage0 && ${f[1]} == sys* ]] ||
+                    die "${name}: flag '${flag}' not allowed for paper_${f[1]}"
+                echo "| .preconditioner.leading_well_solve = \"true\""
+            done
+            return ;;
         syscpr)
             [ ${#f[@]} -ge 5 ] || die "${name}: syscpr needs smoother_coarse_well_outer"
             cpr=.preconditioner.reservoir_solver.preconditioner
@@ -143,7 +162,7 @@ referenced() {
 }
 
 case ${1:-} in
-    "") sed -n '2,33p' "$0"; exit 1 ;;
+    "") sed -n '2,39p' "$0"; exit 1 ;;
     --all)
         mapfile -t names < <(referenced)
         for n in "${names[@]}"; do generate "${n}" "${HERE}/${n}.json"; done
