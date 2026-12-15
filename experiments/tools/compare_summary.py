@@ -56,7 +56,11 @@ def vectors(case):
 
 
 def compare_deck(deck_dir, runs, ref, tol, out_dir):
-    """Print the tables, write the plots, return the list of failures."""
+    """Print the tables, write the plots, return (failures, stats).
+
+    stats[config] = {"vectors": {key: (final%, max%)} for the field
+    cumulatives, "wells": largest final well difference in % (None if the deck
+    has no well cumulatives)}."""
     cases = {c: next(runs[c].glob("*.SMSPEC")).with_suffix("") for c in runs}
     available = set.intersection(*(vectors(p) for p in cases.values()))
     wells = sorted({v.split(":", 1)[1] for v in available if v.startswith("WOPT:")})
@@ -67,14 +71,16 @@ def compare_deck(deck_dir, runs, ref, tol, out_dir):
     n = len(cum[ref]["TIME"])
     for c in cum:
         if len(cum[c]["TIME"]) != n or not np.allclose(cum[c]["TIME"], cum[ref]["TIME"]):
-            return [f"{deck_dir.name} {c}: report steps differ from {ref}"]
+            return [f"{deck_dir.name} {c}: report steps differ from {ref}"], {}
 
     failures = []
+    stats = {}
     print(f"\n=== {deck_dir.name}: reference {ref}, {n} report steps, {len(wells)} wells ===")
     print(f"{'config':<44} {'vector':<14} {'reference':>13} {'final diff%':>11} {'max diff%':>9}")
     for c in cum:
         if c == ref:
             continue
+        stats[c] = {"vectors": {}, "wells": None}
         for k in keys[1:]:
             field = cum[ref]["F" + k[1:4]]
             if field[-1] == 0.0:
@@ -82,6 +88,8 @@ def compare_deck(deck_dir, runs, ref, tol, out_dir):
             with np.errstate(divide="ignore", invalid="ignore"):
                 d = np.where(field > 0, 100.0 * np.abs(cum[c][k] - cum[ref][k]) / field, 0.0)
             final, worst = d[-1], d.max()
+            if k.startswith("F"):
+                stats[c]["vectors"][k] = (float(final), float(worst))
             bad = final > tol
             if bad:
                 failures.append(f"{deck_dir.name} {c} {k}: {final:.4f}% > {tol}%")
@@ -91,10 +99,11 @@ def compare_deck(deck_dir, runs, ref, tol, out_dir):
         well_final = [100.0 * abs(cum[c][k][-1] - cum[ref][k][-1]) / cum[ref]["F" + k[1:4]][-1]
                       for k in keys[1:] if k.startswith("W") and cum[ref]["F" + k[1:4]][-1] > 0]
         if well_final:
+            stats[c]["wells"] = max(well_final)
             print(f"{c:<44} {'wells (max)':<14} {'':>13} {max(well_final):>11.4f}")
 
     plot(deck_dir, cases, cum, ref, out_dir)
-    return failures
+    return failures, stats
 
 
 def plot(deck_dir, cases, cum, ref, out_dir):
@@ -155,7 +164,7 @@ def main():
         ref = args.ref or next((c for c in runs if c.startswith("cprw")), next(iter(runs)))
         if ref not in runs:
             sys.exit(f"{deck_dir.name}: reference config {ref} not found")
-        failures += compare_deck(deck_dir, runs, ref, args.tol, deck_dir / f"compare_{args.acc}")
+        failures += compare_deck(deck_dir, runs, ref, args.tol, deck_dir / f"compare_{args.acc}")[0]
 
     print()
     for f in failures:
