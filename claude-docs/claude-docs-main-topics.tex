@@ -1739,7 +1739,7 @@ variants and the maxiter-20 Norne runs show the same pattern.
 \label{sec:benchdec}
 % ===================================================================
 
-Campaign of 6--8 December 2026 (with additions up to 15 December), after the reorganization of the experiments
+Campaign of 6--8 December 2026 (with additions up to 16 December), after the reorganization of the experiments
 (one source stack, generated configs, one runner; see
 \code{numerical-experiments-tutorial.tex}).  Full tables, run IDs and commits
 are in \code{benchmarks-december-26.tex}.  Each subsection below is meant to
@@ -2093,12 +2093,58 @@ ml8s2 & 0.0982 & 0.0839 & $-1.4\,\%$ & $+3.6\,\%$ \\
   \item Over time the differences are larger only at the first report step
         of the fishbone decks: FWPT 15.9\,\% of a tiny cumulative (75\,sm$^3$),
         FGPT 2.7\,\%, both below 0.02\,\% at the end.
-  \item Stage~0 gives no gain: $-2.3$ to $+7.4\,\%$ linear iterations,
-        $-1.7$ to $+5.9\,\%$ wall time (repeat spread $\leq 3.5\,\%$).
+  \item With the exact well solve, stage~0 gives no gain: $-2.3$ to
+        $+7.4\,\%$ linear iterations, $-1.7$ to $+5.9\,\%$ wall time (repeat
+        spread $\leq 3.5\,\%$).  With inexact well solves it does (next
+        subsection).
   \item System-CPRW costs about the same as CPRW on the CPU ($-2.6$ to
         $+0.8\,\%$ wall time).  SPE9 matches Elyes's counts exactly; the
         other decks differ by up to 8\,\% (older upstream base), so the paper
         should not mix his runs with ours.
+\end{itemize}
+
+\subsection{Paper runs with fixed inexact well solves (16 December)}
+
+The same configurations with UMFPACK replaced by one ILU0 application or 3
+ILU0 sweeps (fixed operators, so BiCGStab(20) stays valid), on the fishbone
+decks only (ILU0 is exact on wells without branches).  Linear iterations
+(steps), CPU, median of 3:
+
+\begin{center}
+\small
+\begin{tabular}{llrrrr}
+\toprule
+ & & \multicolumn{2}{c}{ml8s1} & \multicolumn{2}{c}{ml8s2} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Method & Well solve & Stage 0 off & on & Stage 0 off & on \\
+\midrule
+System-CPR & UMFPACK & 1\,705 (104) & 1\,832 (103) & 2\,027 (112) & 1\,998 (110) \\
+ & ILU0, 1 appl. & 22\,002 (759) & 5\,206 (76) & 7\,786 (146) & 4\,725 (80) \\
+ & ILU0, 3 sweeps & 4\,594 (99) & 3\,788 (89) & 3\,810 (86) & 3\,568 (91) \\
+\midrule
+System-CPRW & UMFPACK & 1\,637 (107) & 1\,662 (106) & 1\,755 (97) & 1\,819 (102) \\
+ & ILU0, 1 appl. & 16\,728 (533) & 5\,061 (88) & 6\,437 (103) & 4\,672 (82) \\
+ & ILU0, 3 sweeps & 4\,786 (94) & 3\,159 (76) & 3\,473 (85) & 3\,180 (80) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent\textbf{Take-away:}
+\begin{itemize}[nosep]
+  \item Under BiCGStab(20) ILU0 is far from exact on branched wells: one
+        application without stage~0 costs up to 13$\times$ the linear
+        iterations (ml8s1: 759 steps, 311 chops).
+  \item Stage~0 makes the inexact well solves usable: $-27$ to $-76\,\%$
+        linear iterations with one application.  With stage~0 and 3 sweeps
+        the wall time is $-11$ to $+2\,\%$ of the exact solve's.
+  \item Physics: at tol 0.005, 15 of 16 inexact runs exceed 0.1\,\%
+        against CPR/CPRW (up to 0.49\,\%; on ml8s1 well above the
+        0.09\,\% spread of the exact methods).  At tol $10^{-4}$ they fall
+        into the spread of the exact methods (ml8s1 $\leq 0.18$ against
+        0.15\,\%, ml8s2 $\leq 0.07$ against 0.05\,\%): the loose tolerance
+        with a weak preconditioner changes the path, the inexact well solve
+        does not bias the solution.  On these decks even exact methods miss
+        0.1\,\% (CPR against CPRW: up to 0.27\,\%).
 \end{itemize}
 
 \subsection{Conclusions}
@@ -2116,8 +2162,10 @@ ml8s2 & 0.0982 & 0.0839 & $-1.4\,\%$ & $+3.6\,\%$ \\
   \item GMRES(40) is the outer solver to use for System CPR (for CPRW,
         BiCGStab(40) wins on the x20 fishbone decks).  UMFPACK or cyclic reduction
         is the well solve, and the per-well solve has no overhead.
-  \item Stage~0 gives no gain (confirms November), also with the System-CPRW
-        paper's configurations.
+  \item With the exact well solve, stage~0 gives no gain (confirms
+        November), also with the System-CPRW paper's configurations.  With
+        fixed inexact well solves under BiCGStab(20) it cuts linear iterations
+        by up to 76\,\% and is what makes them usable.
   \item With the paper's configurations, System-CPR and System-CPRW
         reproduce the production of CPR and CPRW within 0.1\,\% on all five
         decks.

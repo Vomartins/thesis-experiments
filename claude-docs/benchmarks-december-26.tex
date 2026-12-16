@@ -16,7 +16,7 @@
 
 \title{System CPR Validations and Benchmarks:\\December 2026 Campaign}
 \author{OPM System Solver --- \texttt{opm-syssolver}}
-\date{6--15 December 2026}
+\date{6--16 December 2026}
 
 \begin{document}
 \maketitle
@@ -37,7 +37,7 @@ runs' summary files.
 \item Runner: \texttt{experiments/run.sh}, flow options \path{--enable-ecl-output=false --matrix-add-well-contributions=false --output-extra-convergence-info=steps,iterations,performance --threads-per-process=1}. Configurations are generated from their names (\texttt{experiments/configs/make-configs.sh}): \path{<prec>_<smoother>_<coarse>_<well>_<outer><maxit>[_flags]}; common defaults tol 0.005, GMRES(40), DILU smoother, UMFPACK well solve.
 \item Decks: spe1, nowells, shutall (SPE1 variants), msw1 (SECTOR01 with two long single-branch MSWs), msw3d, ml8s2 (SECTOR01 with 8 fishbone multilateral MSWs, from ElyesAhmed/msw-models@d1464ed), norne, norne2b, x20 (SECTOR01X20, 281\,080 cells); for the paper runs also spe9 and ml8s1 (as ml8s2 with one cell per segment).
 \item Benchmarks run one case at a time; validations 4 at a time (their timings are not used). Repeats are interleaved and the median is reported.
-\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and coarse\_solver without the ILU0 coarse solve; fishbone\_x20 (x20 fishbone decks, 12 Dec, with the AMG reuse fix) 1 repeat; the System-CPRW paper runs (15 Dec) 3 repeats.
+\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and coarse\_solver without the ILU0 coarse solve; fishbone\_x20 (x20 fishbone decks, 12 Dec, with the AMG reuse fix) 1 repeat; the System-CPRW paper runs (15--16 Dec) 3 repeats, except the tolerance check (1 repeat).
 \end{itemize}
 
 \paragraph{Columns of the benchmark tables.} Newton and Linear: iterations, with the wasted ones (in failed time steps, already included in the total) in parentheses; no parentheses means nothing was wasted. LS: linear solve time; Sim.: simulation time (wall time of the time loop); ms/it: linear solve time per linear iteration. All times in seconds.
@@ -623,7 +623,7 @@ Steps count time-step attempts, failed ones included (OPM's \texttt{Number of ti
 \item \textbf{Cross-check.} SPE9 reproduces Elyes's counts exactly for all four methods. On the other decks the linear iterations differ by $-$7.8 to +7.0\,\%, because his code is upstream \texttt{04f48b499} (about 10 Nov 2026) and ours upstream of 24 Oct plus our branches. Comparisons must stay within one set of runs.
 \item \textbf{Physics.} Each system method is within 0.1\,\% of its classic counterpart (System-CPR against CPR, System-CPRW against CPRW) on every deck, with and without stage~0; the largest final field difference is 0.098\,\% (ml8s2). Against CPRW, CPR and System-CPR exceed 0.1\,\% on ml8s2 only (0.15--0.28\,\%). Classic CPR, which is upstream code, does so as well, so this is the spread between the two pressure stages, not an effect of the system formulation.
 \item \textbf{Early time.} The largest difference over time, 15.9\,\% (System-CPR against CPR on ml8s1), is FWPT at the first report step (day 31): 395.8 against 470.6\,sm$^3$, divided by a cumulative that ends at $3.73\cdot10^6$\,sm$^3$. It falls to 0.57\,\% at step~2 and 0.015\,\% at the end. FOPT is identical at day 31 (oil-rate control) and FWIT throughout. The real early difference is gas: FGPT 2.7\,\% at day 31 ($2.094\cdot10^8$ against $2.152\cdot10^8$\,sm$^3$), 0.38\,\% at step~2, 0.011\,\% at the end, most likely from the different time steps of the two methods in the first month.
-\item \textbf{Stage 0} gives no consistent gain: System-CPRW $-$0.1 to +3.6\,\% linear iterations and $-$1.1 to +4.0\,\% wall time; System-CPR $-$2.3\,\% (Norne) to +7.4\,\% (ml8s1) linear iterations and $-$1.7 to +5.9\,\% wall time. The largest wall-time spread over the repeats is 3.5\,\%; the iteration changes are exact.
+\item \textbf{Stage 0} gives no consistent gain with the exact well solve (with inexact well solves it does, Section~\ref{sec:paperinexact}): System-CPRW $-$0.1 to +3.6\,\% linear iterations and $-$1.1 to +4.0\,\% wall time; System-CPR $-$2.3\,\% (Norne) to +7.4\,\% (ml8s1) linear iterations and $-$1.7 to +5.9\,\% wall time. The largest wall-time spread over the repeats is 3.5\,\%; the iteration changes are exact.
 \item \textbf{System-CPRW against CPRW} with these settings: $-$3.3 to +0.7\,\% linear iterations and $-$2.6 to +0.8\,\% wall time on Norne, Sector-MSW and the fishbone decks, identical on SPE9. On the CPU and with Dune AMG the two cost about the same.
 \end{itemize}
 
@@ -741,6 +741,74 @@ ml8s1 & System-CPR & 104 (2) $\to$ 103 (2) & 813 $\to$ 855 & 1\,705 $\to$ 1\,832
 \midrule
 ml8s2 & System-CPR & 112 (5) $\to$ 110 (5) & 894 $\to$ 913 & 2\,027 $\to$ 1\,998 & $-$1.4\,\% & 43.0 $\to$ 43.5 & +1.1\,\%  \\
  & System-CPRW & 97 (4) $\to$ 102 (5) & 822 $\to$ 840 & 1\,755 $\to$ 1\,819 & +3.6\,\% & 39.1 $\to$ 40.7 & +4.0\,\%  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{The paper's configurations with fixed inexact well solves}\label{sec:paperinexact}
+\noindent{\footnotesize Runs \path{paper/cg_inexact_well/20261216_204133}, 2026-12-16 20:41, repeats/jobs 3 / 1, and \path{paper/cg_inexact_tol/20261216_213625}, 2026-12-16 21:36, repeats/jobs 1 / 1; opm-simulators \texttt{dev/system-cpr@8284929e6} (the binary of Section~\ref{sec:paper}). Reports: \path{experiments/paper/cg_inexact_well/RESULTS.md}, \path{experiments/paper/cg_inexact_tol/RESULTS.md}.}
+
+The physics and stage-0 questions of Section~\ref{sec:paper} again, with the UMFPACK well solve of the paper's System-CPR and System-CPRW replaced by a fixed inexact one: one ILU0 application (\texttt{preconditioner2inverseoperator}) or 3 ILU0 sweeps (\texttt{loopsolver}, tol 1e-30). Both are fixed linear operators, so the paper's BiCGStab(20) stays valid (the paper's own \texttt{system\_cprw\_inexact\_*} configs are variable: inner FGMRES under outer FGMRES). Everything else is the paper's configuration. Only the fishbone decks: ILU0 has no fill on wells without branches, so on SPE9, Norne and Sector-MSW it equals the exact solve. CPR, CPRW and the UMFPACK rows come from the run of Section~\ref{sec:paper} (same binary; CPU counts are deterministic). All runs exit 0, and the repeats give identical counts. Every chop is a linear or Newton failure; no failed linear solve is accepted (\texttt{LinearSolverIgnoreConvergenceFailure=0}).
+
+\begin{itemize}
+\item \textbf{Cost.} ILU0 is far from exact on the branched wells under BiCGStab(20). Without stage~0, one application costs +267 to +1190\,\% linear iterations and +22 to +252\,\% wall time; on ml8s1 System-CPR takes 759 steps with 311 chops. 3 sweeps cost +88 to +192\,\% linear iterations and $-$3 to +17\,\% wall time (cheaper iterations, fewer steps). With GMRES(40), one application cost only +30\,\% on ml8s2 (Section~\ref{sec:wellbench}).
+\item \textbf{Stage 0} matters here, unlike with the exact well solve. It cuts the linear iterations by 27--76\,\% and the wall time by 11--70\,\% with one application, and by 6--34\,\% and up to 25\,\% with 3 sweeps (one case +0.8\,\%, within the noise). With stage~0 and 3 sweeps the wall time is $-$11 to +2\,\% of the exact solve's, through fewer time steps (linear iterations still +75 to +107\,\%). A leading well solve makes the inexact well solves usable under BiCGStab(20).
+\item \textbf{Physics at the paper's tolerance (0.005).} 15 of 16 inexact runs exceed 0.1\,\% against their classic counterpart: 0.09--0.49\,\% (field), up to 0.42\,\% (wells). On ml8s1 that is well outside the spread of the exact methods among themselves (field $\leq$ 0.09\,\%); on ml8s2 it is in the same range (exact: up to 0.21\,\%, wells 0.29\,\%). The differences are not monotonic in the number of sweeps.
+\item \textbf{Tolerance check (1e-4, maxiter 200, stage~0 off).} With a tighter linear tolerance the inexact runs fall into the spread of the exact methods: ml8s1 field 0.09--0.18\,\% against up to 0.15\,\% between exact methods, ml8s2 at most 0.07\,\% against 0.05\,\% (wells 0.11\,\% against 0.17\,\%). The extra difference at tol 0.005 therefore comes from the loose linear tolerance together with the weaker preconditioner (a different Newton and time-step path), not from a bias of the inexact well solve. On the fishbone decks even the exact methods do not meet 0.1\,\% everywhere (CPR against CPRW: 0.15--0.27\,\% on ml8s2 at tol 0.005; CPR against System-CPR 0.15\,\% on ml8s1 at 1e-4), so 0.1\,\% is too strict a criterion for these decks.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\scriptsize\setlength{\tabcolsep}{3pt}
+\caption{Fixed inexact well solves, paper configuration, CPU, median of 3. Steps (cuts), linear iterations and wall time in seconds, without and with stage~0. UMFPACK rows from Table~\ref{tab:paperruns}.}
+\label{tab:paperinexactcost}
+\begin{tabular}{lllrrrrrr}
+\toprule
+ & & & \multicolumn{3}{c}{Stage 0 off} & \multicolumn{3}{c}{Stage 0 on} \\
+\cmidrule(lr){4-6}\cmidrule(lr){7-9}
+Deck & Method & Well solve & Steps (cuts) & Linear & Wall [s] & Steps (cuts) & Linear & Wall [s] \\
+\midrule
+ml8s1 & System-CPR & UMFPACK & 104 (2) & 1\,705 & 40.7 & 103 (2) & 1\,832 & 43.1 \\
+ &  & ILU0, 1 appl. & 759 (311) & 22\,002 & 143.4 & 76 (2) & 5\,206 & 43.7 \\
+ &  & ILU0, 3 sweeps & 99 (9) & 4\,594 & 46.7 & 89 (6) & 3\,788 & 43.9 \\
+\midrule
+ml8s1 & System-CPRW & UMFPACK & 107 (3) & 1\,637 & 42.3 & 106 (2) & 1\,662 & 41.8 \\
+ &  & ILU0, 1 appl. & 533 (211) & 16\,728 & 110.2 & 88 (7) & 5\,061 & 46.8 \\
+ &  & ILU0, 3 sweeps & 94 (12) & 4\,786 & 49.6 & 76 (3) & 3\,159 & 37.2 \\
+\midrule
+ml8s2 & System-CPR & UMFPACK & 112 (5) & 2\,027 & 43.0 & 110 (5) & 1\,998 & 43.5 \\
+ &  & ILU0, 1 appl. & 146 (37) & 7\,786 & 54.7 & 80 (4) & 4\,725 & 41.1 \\
+ &  & ILU0, 3 sweeps & 86 (6) & 3\,810 & 41.6 & 91 (6) & 3\,568 & 42.0 \\
+\midrule
+ml8s2 & System-CPRW & UMFPACK & 97 (4) & 1\,755 & 39.1 & 102 (5) & 1\,819 & 40.7 \\
+ &  & ILU0, 1 appl. & 103 (15) & 6\,437 & 47.6 & 82 (2) & 4\,672 & 42.1 \\
+ &  & ILU0, 3 sweeps & 85 (4) & 3\,473 & 39.8 & 80 (3) & 3\,180 & 38.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\scriptsize\setlength{\tabcolsep}{3pt}
+\caption{Fixed inexact well solves, physics: largest final difference of the field cumulatives against the classic counterpart (CPR for System-CPR, CPRW for System-CPRW), largest final well difference in parentheses, in \% of the field cumulative, repeat~1. ``Exact methods, largest pair'': the largest difference between any two of CPR, CPRW, System-CPR and System-CPRW with the exact well solve, stage~0 off, as a measure of how far apart two valid runs are on the deck.}
+\label{tab:paperinexactphysics}
+\begin{tabular}{lllrrr}
+\toprule
+ & & & \multicolumn{2}{c}{tol 0.005, maxiter 20} & tol 1e-4, maxiter 200 \\
+\cmidrule(lr){4-5}\cmidrule(lr){6-6}
+Deck & Method & Well solve & Stage 0 off & Stage 0 on & Stage 0 off \\
+\midrule
+ml8s1 & System-CPR & ILU0, 1 appl. & 0.49 (0.39) & 0.25 (0.35) & 0.18 (0.15) \\
+ &  & ILU0, 3 sweeps & 0.10 (0.22) & 0.14 (0.07) & 0.17 (0.15) \\
+ml8s1 & System-CPRW & ILU0, 1 appl. & 0.23 (0.32) & 0.33 (0.42) & 0.09 (0.17) \\
+ &  & ILU0, 3 sweeps & 0.27 (0.38) & 0.36 (0.39) & 0.09 (0.17) \\
+ & \multicolumn{2}{l}{\itshape exact methods, largest pair} & 0.09 (0.06) & -- & 0.15 (0.12) \\
+\midrule
+ml8s2 & System-CPR & ILU0, 1 appl. & 0.11 (0.07) & 0.30 (0.26) & 0.02 (0.09) \\
+ &  & ILU0, 3 sweeps & 0.25 (0.08) & 0.12 (0.22) & 0.04 (0.10) \\
+ml8s2 & System-CPRW & ILU0, 1 appl. & 0.10 (0.13) & 0.10 (0.08) & 0.03 (0.06) \\
+ &  & ILU0, 3 sweeps & 0.16 (0.08) & 0.09 (0.10) & 0.06 (0.09) \\
+ & \multicolumn{2}{l}{\itshape exact methods, largest pair} & 0.21 (0.29) & -- & 0.05 (0.17) \\
 \bottomrule
 \end{tabular}
 \end{table}
