@@ -156,6 +156,34 @@ def main():
           "Failures:\n" + "\n".join(f"- {f}" for f in failures),
           ""]
 
+    # Spread between all methods: is an inexact run further from the others
+    # than the exact methods are from each other?
+    md += ["### Spread between all methods",
+           "",
+           "Final field difference [%] of each run (row) against each exact method (column), with the "
+           "largest well difference in parentheses; same definitions as above. The exact methods "
+           "against each other show how far apart two valid runs are on this deck.",
+           ""]
+    exact = [name("cpr"), name("cprw"), name("syscpr"), name("syscprw")]
+    label = {name(meth, well): f"{METHODS.get(meth, meth.upper())}, {WELLS[well]}"
+             for meth in ("cpr", "cprw", "syscpr", "syscprw") for well in WELLS}
+    label.update({name("cpr"): "CPR", name("cprw"): "CPRW"})
+    for d in decks:
+        rows = []
+        for c in exact + [name(meth, well) for meth in METHODS for well in ("p2ioilu0", "loopilu0m3")]:
+            if not rundir(d, c):
+                continue
+            row = [cp.DECKS[d], label[c]]
+            for ref in exact:
+                if ref == c or not rundir(d, ref):
+                    row.append("–")
+                    continue
+                _, s = compare(d, {ref: rundir(d, ref), c: rundir(d, c)}, ref, run / d / f"compare_{ref}")
+                fin, _, wells, _ = worst(s[c])
+                row.append(f"{fin:.3f} ({wells:.3f})")
+            rows.append(row)
+        md += [cp.table(["Deck", "Run", "vs CPR", "vs CPRW", "vs System-CPR", "vs System-CPRW"], rows), ""]
+
     # Cost of the inexact well solve
     md += ["## 2. Cost of the inexact well solve",
            "",

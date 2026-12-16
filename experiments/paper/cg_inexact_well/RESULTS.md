@@ -88,6 +88,32 @@ Failures:
 - ml8s2 paper_syscprw_loopilu0m3 FWPT: 0.1592% > 0.1%
 - ml8s2 paper_syscprw_loopilu0m3_stage0 WWPT:P03: 0.1042% > 0.1%
 
+### Spread between all methods
+
+Final field difference [%] of each run (row) against each exact method (column), with the largest well difference in parentheses; same definitions as above. The exact methods against each other show how far apart two valid runs are on this deck.
+
+| Deck | Run | vs CPR | vs CPRW | vs System-CPR | vs System-CPRW |
+|---|---:|---:|---:|---:|---:|
+| Fishbone S1 | CPR | – | 0.047 (0.045) | 0.047 (0.030) | 0.043 (0.049) |
+| Fishbone S1 | CPRW | 0.047 (0.045) | – | 0.094 (0.058) | 0.049 (0.021) |
+| Fishbone S1 | System-CPR, UMFPACK (exact) | 0.046 (0.030) | 0.094 (0.058) | – | 0.051 (0.054) |
+| Fishbone S1 | System-CPRW, UMFPACK (exact) | 0.043 (0.049) | 0.049 (0.021) | 0.051 (0.054) | – |
+| Fishbone S1 | System-CPR, ILU0, 1 application | 0.492 (0.391) | 0.539 (0.376) | 0.446 (0.409) | 0.496 (0.376) |
+| Fishbone S1 | System-CPR, ILU0, 3 sweeps | 0.105 (0.223) | 0.099 (0.237) | 0.120 (0.204) | 0.147 (0.237) |
+| Fishbone S1 | System-CPRW, ILU0, 1 application | 0.186 (0.315) | 0.233 (0.320) | 0.139 (0.322) | 0.190 (0.320) |
+| Fishbone S1 | System-CPRW, ILU0, 3 sweeps | 0.317 (0.363) | 0.270 (0.377) | 0.364 (0.345) | 0.313 (0.377) |
+
+| Deck | Run | vs CPR | vs CPRW | vs System-CPR | vs System-CPRW |
+|---|---:|---:|---:|---:|---:|
+| Fishbone S2 | CPR | – | 0.149 (0.269) | 0.098 (0.036) | 0.066 (0.273) |
+| Fishbone S2 | CPRW | 0.150 (0.269) | – | 0.210 (0.282) | 0.084 (0.023) |
+| Fishbone S2 | System-CPR, UMFPACK (exact) | 0.098 (0.036) | 0.210 (0.282) | – | 0.126 (0.286) |
+| Fishbone S2 | System-CPRW, UMFPACK (exact) | 0.066 (0.273) | 0.084 (0.023) | 0.126 (0.285) | – |
+| Fishbone S2 | System-CPR, ILU0, 1 application | 0.115 (0.073) | 0.106 (0.197) | 0.180 (0.085) | 0.073 (0.200) |
+| Fishbone S2 | System-CPR, ILU0, 3 sweeps | 0.249 (0.079) | 0.162 (0.270) | 0.309 (0.104) | 0.183 (0.273) |
+| Fishbone S2 | System-CPRW, ILU0, 1 application | 0.107 (0.183) | 0.096 (0.126) | 0.170 (0.196) | 0.063 (0.127) |
+| Fishbone S2 | System-CPRW, ILU0, 3 sweeps | 0.232 (0.354) | 0.159 (0.085) | 0.292 (0.367) | 0.166 (0.081) |
+
 ## 2. Cost of the inexact well solve
 
 Each method and stage-0 setting with the exact well solve and the two inexact ones. Timesteps with chops in parentheses; Δ linear against the exact well solve; wall time in seconds, median of the repeats (rows of configs not in this run come from the reference run).
