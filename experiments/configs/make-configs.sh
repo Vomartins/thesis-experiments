@@ -32,11 +32,13 @@
 #             v2       outer solver verbosity 2 (residual history in the log)
 #             tol<x>   outer tolerance x instead of 0.005, e.g. tol1e-6
 #
-#   paper_<cpr|cprw|syscpr|syscprw>[_stage0]
+#   paper_<cpr|cprw|syscpr|syscprw>[_<well>][_stage0]
 #             the System-CPRW paper's configs (E. Ahmed), copied unchanged to
-#             base/paper/: BiCGStab(20), tol 0.005, paroverilu0, Dune AMG.
-#             syscpr = system_cpr.json, syscprw = system_cprw.json; the only
-#             flag is stage0, for syscpr and syscprw
+#             base/paper/: BiCGStab(20), tol 0.005, paroverilu0, Dune AMG,
+#             UMFPACK well solve. syscpr = system_cpr.json, syscprw =
+#             system_cprw.json; for these two only, <well> (as above, not
+#             umfpack) replaces the well solve and stage0 adds a leading
+#             well solve
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -45,10 +47,37 @@ EXPERIMENTS=$(dirname "${HERE}")
 
 die() { echo "make-configs: $*" >&2; exit 1; }
 
+# Print the well_solver JSON for well solve <well> (grammar above) of <name>.
+well_solver() {
+    local name=$1 well=$2
+    case ${well} in
+        umfpack)
+            echo '{"maxiter": "20", "tol": "1e-3", "verbosity": "0", "solver": "umfpack",
+                   "preconditioner": {"type": "ilu0", "relaxation": "1"}}' ;;
+        cr) echo '{"verbosity": "0", "solver": "cyclic_reduction"}' ;;
+        loop*m*)
+            [[ ${well} =~ ^loop(ilu0|dilu)m([0-9]+)$ ]] || die "${name}: bad well solver '${well}'"
+            echo "{\"maxiter\": \"${BASH_REMATCH[2]}\", \"tol\": \"1e-30\", \"verbosity\": \"0\",
+                \"solver\": \"loopsolver\",
+                \"preconditioner\": {\"type\": \"${BASH_REMATCH[1]}\", \"relaxation\": \"1\"}}" ;;
+        p2io*)
+            [[ ${well} =~ ^p2io(ilu0|dilu)$ ]] || die "${name}: bad well solver '${well}'"
+            echo "{\"maxiter\": \"1\", \"tol\": \"1e-3\", \"verbosity\": \"0\",
+                \"solver\": \"preconditioner2inverseoperator\",
+                \"preconditioner\": {\"type\": \"${BASH_REMATCH[1]}\", \"relaxation\": \"1\"}}" ;;
+        *)
+            [[ ${well} =~ ^(bicgstab|gmres|fgmres)(ilu0|dilu)$ ]] ||
+                die "${name}: unknown well solver '${well}'"
+            local k=${BASH_REMATCH[1]/fgmres/flexgmres}
+            echo "{\"maxiter\": \"20\", \"tol\": \"1e-3\", \"verbosity\": \"0\", \"solver\": \"${k}\",
+                \"preconditioner\": {\"type\": \"${BASH_REMATCH[2]}\", \"relaxation\": \"1\"}}" ;;
+    esac
+}
+
 # Print the jq program that turns the base into config <name>; the first line
 # is the base file.
 program() {
-    local name=$1 prec smoother coarse well outer cpr i
+    local name=$1 prec smoother coarse well outer cpr i w
     local -a f
     IFS=_ read -ra f <<< "${name}"
     prec=${f[0]}
@@ -61,9 +90,13 @@ program() {
                 *) die "${name}: unknown paper method '${f[1]}'" ;;
             esac
             for flag in "${f[@]:2}"; do
-                [[ ${flag} == stage0 && ${f[1]} == sys* ]] ||
-                    die "${name}: flag '${flag}' not allowed for paper_${f[1]}"
-                echo "| .preconditioner.leading_well_solve = \"true\""
+                [[ ${f[1]} == sys* ]] || die "${name}: flag '${flag}' not allowed for paper_${f[1]}"
+                case ${flag} in
+                    stage0) echo "| .preconditioner.leading_well_solve = \"true\"" ;;
+                    umfpack) die "${name}: umfpack is already the paper's well solve" ;;
+                    *) w=$(well_solver "${name}" "${flag}") || exit 1
+                       echo "| .preconditioner.well_solver = ${w}" ;;
+                esac
             done
             return ;;
         syscpr)
@@ -91,30 +124,10 @@ program() {
         *) die "${name}: unknown coarse solver '${coarse}'" ;;
     esac
 
-    local w='{"maxiter": "20", "tol": "1e-3", "verbosity": "0", "solver": "umfpack",
-              "preconditioner": {"type": "ilu0", "relaxation": "1"}}'
-    case ${well} in
-        "") w="" ;;
-        umfpack) ;;
-        cr) w='{"verbosity": "0", "solver": "cyclic_reduction"}' ;;
-        loop*m*)
-            [[ ${well} =~ ^loop(ilu0|dilu)m([0-9]+)$ ]] || die "${name}: bad well solver '${well}'"
-            w="{\"maxiter\": \"${BASH_REMATCH[2]}\", \"tol\": \"1e-30\", \"verbosity\": \"0\",
-                \"solver\": \"loopsolver\",
-                \"preconditioner\": {\"type\": \"${BASH_REMATCH[1]}\", \"relaxation\": \"1\"}}" ;;
-        p2io*)
-            [[ ${well} =~ ^p2io(ilu0|dilu)$ ]] || die "${name}: bad well solver '${well}'"
-            w="{\"maxiter\": \"1\", \"tol\": \"1e-3\", \"verbosity\": \"0\",
-                \"solver\": \"preconditioner2inverseoperator\",
-                \"preconditioner\": {\"type\": \"${BASH_REMATCH[1]}\", \"relaxation\": \"1\"}}" ;;
-        *)
-            [[ ${well} =~ ^(bicgstab|gmres|fgmres)(ilu0|dilu)$ ]] ||
-                die "${name}: unknown well solver '${well}'"
-            local k=${BASH_REMATCH[1]/fgmres/flexgmres}
-            w="{\"maxiter\": \"20\", \"tol\": \"1e-3\", \"verbosity\": \"0\", \"solver\": \"${k}\",
-                \"preconditioner\": {\"type\": \"${BASH_REMATCH[2]}\", \"relaxation\": \"1\"}}" ;;
-    esac
-    [ -n "${w}" ] && echo "| .preconditioner.well_solver = ${w}"
+    if [ -n "${well}" ]; then
+        w=$(well_solver "${name}" "${well}") || exit 1
+        echo "| .preconditioner.well_solver = ${w}"
+    fi
 
     [[ ${outer} =~ ^(gmres|fgmres|bicgstab)([0-9]+)$ ]] || die "${name}: bad outer solver '${outer}'"
     local s=${BASH_REMATCH[1]/fgmres/flexgmres} n=${BASH_REMATCH[2]}
@@ -162,7 +175,7 @@ referenced() {
 }
 
 case ${1:-} in
-    "") sed -n '2,39p' "$0"; exit 1 ;;
+    "") sed -n '2,41p' "$0"; exit 1 ;;
     --all)
         mapfile -t names < <(referenced)
         for n in "${names[@]}"; do generate "${n}" "${HERE}/${n}.json"; done
