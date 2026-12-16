@@ -32,13 +32,14 @@
 #             v2       outer solver verbosity 2 (residual history in the log)
 #             tol<x>   outer tolerance x instead of 0.005, e.g. tol1e-6
 #
-#   paper_<cpr|cprw|syscpr|syscprw>[_<well>][_stage0]
+#   paper_<cpr|cprw|syscpr|syscprw>[_<well>][_stage0][_tol<x>][_maxit<N>]
 #             the System-CPRW paper's configs (E. Ahmed), copied unchanged to
 #             base/paper/: BiCGStab(20), tol 0.005, paroverilu0, Dune AMG,
 #             UMFPACK well solve. syscpr = system_cpr.json, syscprw =
 #             system_cprw.json; for these two only, <well> (as above, not
 #             umfpack) replaces the well solve and stage0 adds a leading
-#             well solve
+#             well solve. tol<x> and maxit<N> set the outer tolerance and
+#             iteration limit
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -90,6 +91,14 @@ program() {
                 *) die "${name}: unknown paper method '${f[1]}'" ;;
             esac
             for flag in "${f[@]:2}"; do
+                case ${flag} in
+                    tol*)
+                        [[ ${flag} =~ ^tol([0-9.]+(e-?[0-9]+)?)$ ]] || die "${name}: bad flag '${flag}'"
+                        echo "| .tol = \"${BASH_REMATCH[1]}\""; continue ;;
+                    maxit*)
+                        [[ ${flag} =~ ^maxit([0-9]+)$ ]] || die "${name}: bad flag '${flag}'"
+                        echo "| .maxiter = \"${BASH_REMATCH[1]}\""; continue ;;
+                esac
                 [[ ${f[1]} == sys* ]] || die "${name}: flag '${flag}' not allowed for paper_${f[1]}"
                 case ${flag} in
                     stage0) echo "| .preconditioner.leading_well_solve = \"true\"" ;;
@@ -175,7 +184,7 @@ referenced() {
 }
 
 case ${1:-} in
-    "") sed -n '2,41p' "$0"; exit 1 ;;
+    "") sed -n '2,42p' "$0"; exit 1 ;;
     --all)
         mapfile -t names < <(referenced)
         for n in "${names[@]}"; do generate "${n}" "${HERE}/${n}.json"; done
