@@ -16,7 +16,7 @@
 
 \title{System CPR Validations and Benchmarks:\\December 2026 Campaign}
 \author{OPM System Solver --- \texttt{opm-syssolver}}
-\date{6--16 December 2026}
+\date{6--17 December 2026}
 
 \begin{document}
 \maketitle
@@ -37,7 +37,7 @@ runs' summary files.
 \item Runner: \texttt{experiments/run.sh}, flow options \path{--enable-ecl-output=false --matrix-add-well-contributions=false --output-extra-convergence-info=steps,iterations,performance --threads-per-process=1}. Configurations are generated from their names (\texttt{experiments/configs/make-configs.sh}): \path{<prec>_<smoother>_<coarse>_<well>_<outer><maxit>[_flags]}; common defaults tol 0.005, GMRES(40), DILU smoother, UMFPACK well solve.
 \item Decks: spe1, nowells, shutall (SPE1 variants), msw1 (SECTOR01 with two long single-branch MSWs), msw3d, ml8s2 (SECTOR01 with 8 fishbone multilateral MSWs, from ElyesAhmed/msw-models@d1464ed), norne, norne2b, x20 (SECTOR01X20, 281\,080 cells); for the paper runs also spe9 and ml8s1 (as ml8s2 with one cell per segment).
 \item Benchmarks run one case at a time; validations 4 at a time (their timings are not used). Repeats are interleaved and the median is reported.
-\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and coarse\_solver without the ILU0 coarse solve; fishbone\_x20 (x20 fishbone decks, 12 Dec, with the AMG reuse fix) 1 repeat; the System-CPRW paper runs (15--16 Dec) 3 repeats, except the tolerance check (1 repeat).
+\item Scope (time budget): outer\_solver ran in full (3 repeats, x20 included); coarse\_solver and well\_solver ran 1 repeat, with x20 in a separate run, and coarse\_solver without the ILU0 coarse solve; fishbone\_x20 (x20 fishbone decks, 12 Dec, with the AMG reuse fix) 1 repeat; the System-CPRW paper runs (15--16 Dec) 3 repeats, except the tolerance check (1 repeat); the check runs of Elyes's Krylov well solves (17 Dec) counts only, outside \texttt{run.sh}.
 \end{itemize}
 
 \paragraph{Columns of the benchmark tables.} Newton and Linear: iterations, with the wasted ones (in failed time steps, already included in the total) in parentheses; no parentheses means nothing was wasted. LS: linear solve time; Sim.: simulation time (wall time of the time loop); ms/it: linear solve time per linear iteration. All times in seconds.
@@ -612,6 +612,71 @@ msw3d & CPRW & -- & GMRES(100) & 105 & 601 & 105 & 5.7 & 8 & 0 & 0.061 \\
 
 \clearpage\part*{System-CPRW paper runs}\addcontentsline{toc}{part}{System-CPRW paper runs}
 
+\section{Reproducing the paper runs}\label{sec:paperrepro}
+
+What is needed to rerun this part, our runs and Elyes's. Missing pieces are marked \textbf{Gap}.
+
+\paragraph{Code.}
+\begin{itemize}
+\item opm-simulators \texttt{dev/system-cpr@8284929e6} (11 Dec 2026): upstream master of 24 Oct 2026 with \path{pr/gpu-system-solver}, \path{pr/system-cpr-per-well-solve}, \path{pr/gpu-system-well-solve}, \path{pr/system-cpr-stage0} and the AMG reuse fix \path{pr/system-cpr-reuse-setup} merged. opm-common \texttt{syssolver@5ad8d4e95} (upstream plus a FindHYPRE fix), opm-grid \texttt{4536a120} (upstream master, 23 Oct 2026), opm-tests \texttt{master@ce0f5577} (the ``dirty'' in \texttt{metadata.txt} is deleted reference output and untracked files; no tracked deck is modified).
+\item opm-syssolver \texttt{main@91d8a79}, \texttt{@d60f11a} and \texttt{@6a50e9d} for the three runs (they differ only in experiment definitions and tools; \texttt{run.sh} refuses a dirty tree).
+\item \textbf{Gap:} \texttt{dev/system-cpr@8284929e6} and opm-common \texttt{syssolver@5ad8d4e95} are only in the local clones. No remote branch contains them (\texttt{pr/gpu-system-solver} and \texttt{pr/system-cpr-reuse-setup} are on \path{Vomartins/opm-simulators}, the merge is not). Push and tag both before the paper or the thesis cites them.
+\end{itemize}
+
+\paragraph{Build.} \path{./build.sh} (Release).
+\begin{itemize}
+\item opm-common and opm-grid: g++ 13.3, \texttt{-O3 -DNDEBUG}, MPI and OpenMP on, tests off.
+\item opm-simulators: \texttt{hipcc} (ROCm 7.1.1, AMD clang 20), \texttt{-O3 -DNDEBUG}, \path{CONVERT_CUDA_TO_HIP=ON}, \path{CMAKE_HIP_ARCHITECTURES=gfx1100}, \path{USE_HYPRE=ON} (\path{install/hypre-w32-nounified}, unused by these CPU runs), MPI and OpenMP on, tests off.
+\item Libraries: Dune 2.9.1 (OPM packages), SuiteSparse 7.6.1 (UMFPACK), Boost 1.83, Open MPI 4.1.6; Ubuntu 24.04.3, Linux 6.17.
+\item Binary \path{opm-simulators/build/bin/flow_blackoil}, built 15 Dec 2026 00:10, sha256 \texttt{e58a9dcedab624ce}\ldots; all runs of this part used it.
+\end{itemize}
+
+\paragraph{Commands.} From \path{experiments/}:
+\begin{verbatim}
+configs/make-configs.sh --all      # writes the paper_* configs from their names
+./run.sh paper/cg_system_cprw      # paper configs:      90 runs, 2.8 h
+./run.sh paper/cg_inexact_well     # fixed inexact well:  48 runs, 0.7 h
+./run.sh paper/cg_inexact_tol      # tolerance check:     16 runs, 0.2 h
+\end{verbatim}
+(Sections~\ref{sec:paper} and~\ref{sec:paperinexact}; run times of the whole experiment, serial.)
+Each case runs, one at a time, without \texttt{mpirun}, with the repeats interleaved:
+\begin{verbatim}
+flow_blackoil <deck> --linear-solver=<dir>/config.json
+    --linear-solver-accelerator=cpu --enable-ecl-output=true
+    --matrix-add-well-contributions=false --threads-per-process=1
+    --output-extra-convergence-info=steps,iterations,performance
+    --output-dir=<dir>
+\end{verbatim}
+with \texttt{<dir>} = \path{results/paper/<experiment>/<run-id>/<deck>/<config>_cpu_r<k>}. The \texttt{post()} hook of each \texttt{experiment.conf} writes the report: \path{tools/cg_paper_report.py} (with \path{tools/compare_summary.py}) for \path{cg_system_cprw}, \path{tools/cg_inexact_report.py} for the other two (\path{cg_inexact_well} reads the CPR, CPRW and UMFPACK rows from the \path{cg_system_cprw} run).
+
+\paragraph{Configurations.} Elyes's four files, copied unchanged to \path{experiments/configs/base/paper/} (sha256 as in his \texttt{MANIFEST.md}): \texttt{cpr.json} \texttt{4d28c499c647c538}, \texttt{cprw.json} \texttt{37198a656d1bf855}, \texttt{system\_cpr.json} \texttt{56785d58ebf9187a}, \texttt{system\_cprw.json} \texttt{d13a10fd177f080f}. \texttt{make-configs.sh} derives the rest from the name, \path{paper_<cpr|cprw|syscpr|syscprw>[_<well>][_stage0][_tol<x>][_maxit<N>]}, with well = \texttt{p2ioilu0} (one ILU0 application) or \texttt{loopilu0m3} (3 ILU0 sweeps); never edit the generated JSON files.
+
+\paragraph{Decks.}
+\begin{center}
+\scriptsize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lp{5.0cm}lp{5.4cm}}
+\toprule
+Alias & File & sha256 & Origin \\
+\midrule
+spe9cum & \path{experiments/decks/SPE9_CUM.DATA} & \texttt{b0cd13a8aaa139d0} & opm-tests \path{spe9/SPE9.DATA} with cumulative summary vectors added (output only) \\
+norne & \path{opm-tests/norne/NORNE_ATW2013.DATA} & \texttt{c9c3b9a027b9fe73} & opm-tests \texttt{ce0f5577} \\
+x20 & \path{opm-tests/sector01x20/SECTOR01X20_MSW2.DATA} & \texttt{5022bfb85a97c1f3} & untracked in opm-tests; byte-identical to \path{Vomartins/msw-models@c099457} (Elyes's copy), include files identical, \texttt{GRID.GRDECL} \texttt{82118ce41db7e60f} as in his manifest \\
+ml8s1 & \path{experiments/decks/multilateral/SECTOR01_ML8_S1.DATA} & \texttt{3d395bffbee1a1a5} & \path{ElyesAhmed/msw-models@d1464ed}; only the include paths differ from his \\
+ml8s2 & \path{experiments/decks/multilateral/SECTOR01_ML8_S2.DATA} & \texttt{d04cd0493457218b} & as ml8s1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Results.} Each run writes a directory \path{experiments/results/paper/<experiment>/<run-id>/} with \texttt{metadata.txt} (commits, machine, options, the \texttt{experiment.conf}), \texttt{summary.csv}, and per case \texttt{log.txt}, \texttt{config.json} and flow's PRT, DBG, INFOSTEP and summary files. Reports, committed: \path{experiments/paper/<experiment>/RESULTS.md}. \textbf{Gap:} \path{experiments/results/} is git-ignored, so the raw runs exist only on the workstation. Archive at least \texttt{summary.csv}, the logs and the summary files of the three runs with the paper.
+
+\paragraph{Elyes's runs.}
+\begin{itemize}
+\item Code: upstream opm-simulators \texttt{04f48b499} (10 Nov 2026) with \path{stress_case/results/system_reuse_fix.patch} applied, uncommitted (local tags \texttt{cg-paper-runs}, not pushed). The first binary (sha256 \texttt{4717783a7b57b2a8}) lacks the fix; the rebuild of 13 Nov has it.
+\item Build \path{build-mpi}, Release, \texttt{-O3 -DNDEBUG}, g++ 15.2, Open MPI 5.0.10; AMD Ryzen 9 9950X3D, Linux 7.0.
+\item Command (\path{stress_case/run_matrix.py}, called by \path{campaign*.sh}): \path{OMP_NUM_THREADS=1 mpirun -np 1 flow DECK --output-dir=... --linear-solver=CONFIG.json --threads-per-process=1}, ECL output on (flow's default).
+\item Results: \path{stress_case/results/<block>.csv} and \path{results/tables/<block>.txt}, our copy of 12 Dec 2026. The paper uses the \texttt{D\_*} blocks (fixed build) and, for classic CPR and CPRW, the \texttt{B\_*} blocks (classic code unchanged by the fix).
+\end{itemize}
+
 \section{The System-CPRW paper's configurations}\label{sec:paper}
 \noindent{\footnotesize Run \path{paper/cg_system_cprw/20261215_152513}, 2026-12-15 15:25; opm-simulators \texttt{dev/system-cpr@8284929e6}, opm-syssolver \texttt{main@91d8a79}; repeats/jobs 3 / 1. Report: \path{experiments/paper/cg_system_cprw/RESULTS.md}.}
 
@@ -748,7 +813,7 @@ ml8s2 & System-CPR & 112 (5) $\to$ 110 (5) & 894 $\to$ 913 & 2\,027 $\to$ 1\,998
 \section{The paper's configurations with fixed inexact well solves}\label{sec:paperinexact}
 \noindent{\footnotesize Runs \path{paper/cg_inexact_well/20261216_204133}, 2026-12-16 20:41, repeats/jobs 3 / 1, and \path{paper/cg_inexact_tol/20261216_213625}, 2026-12-16 21:36, repeats/jobs 1 / 1; opm-simulators \texttt{dev/system-cpr@8284929e6} (the binary of Section~\ref{sec:paper}). Reports: \path{experiments/paper/cg_inexact_well/RESULTS.md}, \path{experiments/paper/cg_inexact_tol/RESULTS.md}.}
 
-The physics and stage-0 questions of Section~\ref{sec:paper} again, with the UMFPACK well solve of the paper's System-CPR and System-CPRW replaced by a fixed inexact one: one ILU0 application (\texttt{preconditioner2inverseoperator}) or 3 ILU0 sweeps (\texttt{loopsolver}, tol 1e-30). Both are fixed linear operators, so the paper's BiCGStab(20) stays valid (the paper's own \texttt{system\_cprw\_inexact\_*} configs are variable: inner FGMRES under outer FGMRES). Everything else is the paper's configuration. Only the fishbone decks: ILU0 has no fill on wells without branches, so on SPE9, Norne and Sector-MSW it equals the exact solve. CPR, CPRW and the UMFPACK rows come from the run of Section~\ref{sec:paper} (same binary; CPU counts are deterministic). All runs exit 0, and the repeats give identical counts. Every chop is a linear or Newton failure; no failed linear solve is accepted (\texttt{LinearSolverIgnoreConvergenceFailure=0}).
+The physics and stage-0 questions of Section~\ref{sec:paper} again, with the UMFPACK well solve of the paper's System-CPR and System-CPRW replaced by a fixed inexact one: one ILU0 application (\texttt{preconditioner2inverseoperator}) or 3 ILU0 sweeps (\texttt{loopsolver}, tol 1e-30). Both are fixed linear operators, so the paper's BiCGStab(20) stays valid (the paper's own \texttt{system\_cprw\_inexact\_*} configs are variable: inner FGMRES under outer FGMRES). Everything else is the paper's configuration. Only the fishbone decks, whose branched wells make ILU0 inexact; we assumed that on the unbranched wells of SPE9, Norne and Sector-MSW it equals the exact solve, which the check runs of Section~\ref{sec:paperkrylov} disprove for Sector-MSW under BiCGStab(20) (+34\,\% linear iterations with one application; two sweeps are exact). CPR, CPRW and the UMFPACK rows come from the run of Section~\ref{sec:paper} (same binary; CPU counts are deterministic). All runs exit 0, and the repeats give identical counts. Every chop is a linear or Newton failure; no failed linear solve is accepted (\texttt{LinearSolverIgnoreConvergenceFailure=0}).
 
 \begin{itemize}
 \item \textbf{Cost.} ILU0 is far from exact on the branched wells under BiCGStab(20). Without stage~0, one application costs +267 to +1190\,\% linear iterations and +22 to +252\,\% wall time; on ml8s1 System-CPR takes 759 steps with 311 chops. 3 sweeps cost +88 to +192\,\% linear iterations and $-$3 to +17\,\% wall time (cheaper iterations, fewer steps). With GMRES(40), one application cost only +30\,\% on ml8s2 (Section~\ref{sec:wellbench}).
@@ -812,5 +877,173 @@ ml8s2 & System-CPRW & ILU0, 1 appl. & 0.10 (0.13) & 0.10 (0.08) & 0.03 (0.06) \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\section{Elyes's Krylov well solves}\label{sec:paperkrylov}
+\noindent{\footnotesize Elyes's blocks \path{D_B_SECTOR_MSW_INEXACT} (fixed build, 1 repeat, serial) and \path{A_INEXACT_IT}, \path{A_INEXACT_TOL} (pre-fix, 5 runs in parallel), his machine. Check runs on our binary (that of Section~\ref{sec:paper}), 17 Dec 2026: \path{experiments/results/checks/krylov_well_20261217/} with its script \path{run_checks.sh} (not through \texttt{run.sh}; counts only, 3 runs in parallel, ECL output off).}
+
+\paragraph{Configurations.} The paper's inexact files \path{system_cprw[_noid]_inexact_*} are \path{system_cprw_fgmres}, the paper's System-CPRW with FGMRES(20) as outer solver (maxiter 20, tol 0.005), with only the \texttt{well\_solver} block changed: an inner FGMRES with restart 10 and DILU (relaxation 1) replaces UMFPACK. Two families:
+\begin{itemize}
+\item \texttt{itN}, N = 1, 2, 3, 5, 10: maxiter N with inner tol 1e-12, so N is a cap (the inner solve stops earlier only if it reaches 1e-12);
+\item \texttt{tolT}, T = 1e-1, 1e-2, 1e-3, 1e-4, 1e-6: maxiter 200, stop at the tolerance T. Restart 10 matters only here.
+\end{itemize}
+\texttt{\_noid} turns the identity coarse row of pressure-controlled wells off; the matched exact baselines are \path{system_cprw_fgmres} and \path{system_cprw_noid_fgmres}. A Krylov inner solve is a different operator at every application, so the outer solver must be flexible; OPM rejects BiCGStab or GMRES with a Krylov well solve. (The \path{_it5_<transfer>} files, which vary \texttt{well\_transfer}, use inner tol 1e-2; none is in a result table.)
+
+\paragraph{His results.}
+\begin{itemize}
+\item \textbf{Sector-MSW} (paper Table~5, Table~\ref{tab:krylovelyes}). Five inner iterations give exactly the exact solve's counts, with and without the identity row (no well is on pressure control here). One iteration breaks down: 208 steps with 77 cuts, 3.2$\times$ the linear iterations and 2.3$\times$ the time. The pre-fix runs (\path{B_SECTOR_MSW_INEXACT}) show the same pattern (3552 $\to$ 10\,433 linear).
+\item \textbf{x20ml8bhp\_1m}, identity row off, pre-fix. One and two inner iterations stop after 10 cuts of one step (flow's \path{--solver-max-restarts}, default 10, terminates the run); three iterations time out after 3600\,s with 1080 cuts; five need 1.5$\times$ the exact linear iterations; ten match the exact solve. Every inner tolerance from 1e-1 to 1e-6 gives 2386--2568 linear iterations, within 6\,\% of the exact 2422: the inner tolerance hardly matters once the inner solve converges.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\scriptsize\setlength{\tabcolsep}{3pt}
+\caption{Elyes's Krylov well solves, his machine, 1 repeat. FGMRES(20) outer solver; inner FGMRES(10) + DILU. Steps include failed attempts; cuts from his \texttt{chops} column. Exact reference on x20ml8bhp\_1m: \texttt{system\_cprw\_noid\_fgmres} from \texttt{B\_ML8\_BHP\_1M} (pre-fix, serial). The x20ml8bhp\_1m times are not valid (5 runs in parallel), so they are omitted.}
+\label{tab:krylovelyes}
+\begin{tabular}{llllrrrr}
+\toprule
+Deck & Build & Identity row & Well solve & Steps (cuts) & Newton & Linear & Total [s] \\
+\midrule
+Sector-MSW & fixed & on & UMFPACK & 40 (1) & 295 & 1\,504 & 167.5 \\
+ & & on & 1 inner iteration & 208 (77) & 524 & 4\,759 & 389.0 \\
+ & & on & 5 inner iterations & 40 (1) & 295 & 1\,504 & 169.9 \\
+ & & off & UMFPACK & 40 (1) & 295 & 1\,504 & 170.7 \\
+ & & off & 5 inner iterations & 40 (1) & 295 & 1\,504 & 171.5 \\
+\midrule
+x20ml8bhp\_1m & pre-fix & off & UMFPACK & 63 (5) & 581 & 2\,422 & -- \\
+ & & off & 1 inner iteration & \multicolumn{4}{l}{failed after 10 cuts} \\
+ & & off & 2 inner iterations & \multicolumn{4}{l}{failed after 10 cuts} \\
+ & & off & 3 inner iterations & \multicolumn{4}{l}{timed out at 3600\,s after 1080 cuts} \\
+ & & off & 5 inner iterations & 88 (15) & 654 & 3\,557 & -- \\
+ & & off & 10 inner iterations & 63 (5) & 581 & 2\,389 & -- \\
+ & & off & inner tol 1e-1 & 68 (7) & 627 & 2\,568 & -- \\
+ & & off & inner tol 1e-2 & 63 (5) & 581 & 2\,386 & -- \\
+ & & off & inner tol 1e-3 & 63 (5) & 577 & 2\,386 & -- \\
+ & & off & inner tol 1e-4 & 63 (5) & 581 & 2\,432 & -- \\
+ & & off & inner tol 1e-6 & 63 (5) & 581 & 2\,395 & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Why one inner iteration breaks down: check runs.} Our hypothesis of 12 Dec (\path{stress_case/results_for_elyes.md}) was that DILU, unlike ILU0, is not exact on single-branch wells. It is wrong in exact arithmetic: on a block-tridiagonal matrix, the well matrix of a single-branch MSW numbered along the branch (Sector-MSW and msw1 are), every elimination update hits only the diagonal, and OPM's DILU (\path{DILU.hpp}, serial with one thread) computes exactly those diagonal blocks, so it equals ILU0 and the exact LU factorisation. Table~\ref{tab:krylovcheck} tests it on msw1 (two single-branch MSWs) and x20, with Elyes's files and variants of them.
+
+\begin{table}[htbp]
+\centering
+\scriptsize\setlength{\tabcolsep}{2pt}
+\caption{Check runs on our binary, counts only, 1 repeat. Steps include failed attempts; cuts = attempts $-$ accepted steps (the log prints at most 100 ``Timestep chopped'' lines). UMFPACK rows with BiCGStab(20) on x20 from the run of Section~\ref{sec:paper}. Configurations in \texttt{experiments/results/checks/krylov\_well\_20261217/configs/}: our paper files (BiCGStab rows), Elyes's \texttt{system\_cprw\_fgmres}, \texttt{system\_cpr\_fgmres}, \texttt{\_inexact\_it1} and \texttt{\_it5} (FGMRES rows), and \texttt{jq} variants of them that change only the well solve.}
+\label{tab:krylovcheck}
+\begin{tabular}{lllrrrrrr}
+\toprule
+ & & & \multicolumn{3}{c}{msw1} & \multicolumn{3}{c}{x20 (Sector-MSW)} \\
+\cmidrule(lr){4-6}\cmidrule(lr){7-9}
+Outer & Method & Well solve & Steps (cuts) & Newton & Linear & Steps (cuts) & Newton & Linear \\
+\midrule
+BiCGStab(20) & System-CPR & UMFPACK & 87 (0) & 555 & 728 & 40 (0) & 291 & 801 \\
+ & & ILU0, 1 appl. & 85 (2) & 537 & 955 & 39 (1) & 275 & 1\,072 \\
+ & & ILU0, 2 sweeps & 87 (0) & 555 & 728 & 40 (0) & 291 & 801 \\
+ & System-CPRW & UMFPACK & 87 (1) & 541 & 596 & 40 (1) & 304 & 826 \\
+ & & ILU0, 1 appl. & 84 (0) & 495 & 790 & 43 (2) & 293 & 1\,105 \\
+\midrule
+FGMRES(20) & System-CPRW & UMFPACK & 91 (4) & 606 & 1\,504 & 40 (1) & 302 & 1\,503 \\
+ & & DILU, 1 appl. & 89 (3) & 597 & 1\,673 & 40 (0) & 285 & 1\,535 \\
+ & & ILU0, 1 appl. & 81 (1) & 506 & 1\,538 & 41 (1) & 305 & 1\,598 \\
+ & & FGMRES(10)+DILU, 1 it.\ (\texttt{it1}) & 233 (66) & 890 & 5\,649 & 274 (108) & 600 & 5\,573 \\
+ & & FGMRES(10)+ILU0, 1 it. & 213 (58) & 800 & 5\,109 & 259 (101) & 588 & 5\,427 \\
+ & & FGMRES(10)+DILU, 5 its.\ (\texttt{it5}) & 91 (4) & 606 & 1\,504 & 40 (1) & 303 & 1\,497 \\
+ & System-CPR & UMFPACK & 91 (2) & 597 & 1\,577 & -- & -- & -- \\
+ & & ILU0, 1 appl. & 90 (1) & 565 & 1\,774 & -- & -- & -- \\
+ & & FGMRES(10)+ILU0, 1 it. & 399 (139) & 1\,049 & 8\,057 & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+\item \textbf{His result reproduces on our code.} On x20 the exact FGMRES run gives 40 / 302 / 1503 (his 40 / 295 / 1504). One inner iteration breaks down: 274 steps with 108 cuts and 3.7$\times$ the linear iterations (his 3.2$\times$); five iterations give 1497 (his: identical to the exact run). msw1 shows the same: 3.8$\times$ with one iteration, identical counts with five.
+\item \textbf{The cause is the single inner Krylov iteration, not DILU.} One inner FGMRES iteration with ILU0 breaks down the same way (x20 5427, msw1 5109 linear iterations), and so does System-CPR (msw1: 8057 against 1577). One fixed application of DILU or ILU0, under the same FGMRES(20), costs only +2 to +12\,\%. We have not found the mechanism: in exact arithmetic one FGMRES iteration with an exact preconditioner returns the exact solution. The inner residual after that iteration (Elyes's \texttt{well\_solve\_stats} counters) would show where it goes wrong.
+\item \textbf{One ILU0 application is not the exact solve on single-branch wells under BiCGStab(20).} It costs +31 to +34\,\% linear iterations on msw1 and x20, with System-CPR and System-CPRW. Two ILU0 sweeps give UMFPACK's counts exactly, and one sweep of the loop solver equals one application (msw1: 955 both). If the well matrix is block tridiagonal, ILU0 has no fill and the difference is rounding error of the unpivoted block factorisation, which the second sweep removes as one step of iterative refinement; we have not checked the matrix pattern or the residual. Under FGMRES(20) the same application costs +6\,\% on x20 (one DILU application +2\,\%), and under our GMRES(40) with Hypre it gave UMFPACK's counts exactly (Section~\ref{sec:wellbench}): the paper's BiCGStab(20) with Dune AMG is the most sensitive of the three.
+\item \textbf{Consequences.} Section~\ref{sec:paperinexact} left Sector-MSW out on the assumption that ILU0 is exact there, which does not hold under BiCGStab(20): a fixed inexact well solve on Sector-MSW needs two sweeps. For the paper, Proposition~3 holds in the form ``a well solve accurate enough is harmless'': five inner Krylov iterations, or two ILU0 sweeps, reproduce the exact solve, while a single inner Krylov iteration does not, even with an exact preconditioner.
+\end{itemize}
+
+\section{Coverage of Elyes's experiments}\label{sec:papercoverage}
+
+Elyes's campaign (\path{experiments/stress_case}: \path{campaign*.sh}, \path{HANDOFF_tests.md}, \path{results/MANIFEST.md}; our copy of 12 Dec 2026) against this part. ``Fixed'': built with the AMG reuse fix; ``pre-fix'': System-* rows confounded by the stale AMG (Section~\ref{sec:coarse}), invalid by his own rule.
+
+{\scriptsize\setlength{\tabcolsep}{3pt}
+\begin{longtable}{p{3.0cm}p{1.9cm}p{3.4cm}p{1.6cm}p{5.1cm}}
+\toprule
+His block & Deck & Configurations & Build & Here \\
+\midrule
+\endhead
+\path{D_B_SPE9} (paper Table~2) & SPE9 & cpr, cprw, system\_cpr, system\_cprw, \_equiv, \_noid; 3 repeats & fixed & The four methods: yes, identical counts (Section~\ref{sec:paper}). \path{_equiv}: only the single run of the 12 Dec check (237 / 392, as his; \path{stress_case/experiments_comparison.md}). \path{_noid}: no. \\
+\path{D_B_NORNE}, \path{B_NORNE} (Table~3) & Norne & system\_cpr, system\_cprw, \_noid (1 repeat); cpr, cprw (3) & fixed; classic & The four methods: yes. \path{_noid}: no. \\
+\path{D_B_SECTOR_MSW}, \path{B_SECTOR_MSW} (Table~4) & Sector-MSW & cprw, system\_cpr, system\_cprw, \_noid (1); cpr (3) & fixed; classic & The four methods: yes. \path{_noid}: no (equal to system\_cprw there: no well is on pressure control). \\
+\path{D_B_SECTOR_MSW_INEXACT} (Table~5) & Sector-MSW & system\_cprw[\_noid]\_fgmres, \_inexact\_it1, \_it5; 1 repeat & fixed & Reproduced, counts only (check runs of Section~\ref{sec:paperkrylov}); the \texttt{it1} breakdown comes from the single inner Krylov iteration, not from DILU. \\
+\path{D_B_ML8_S1}, \path{_S2} & ml8s1, ml8s2 & cprw, system\_cprw, \_noid; 3 repeats & fixed & cprw, system\_cprw: yes, plus CPR, System-CPR, stage~0, physics, fixed inexact well solves (Sections~\ref{sec:paper}, \ref{sec:paperinexact}). \path{_noid}: no. \\
+\path{C_A_ML8_S1}, \path{_S2}, \path{C_A_MODEL3_MSW} & ml8s1, ml8s2, model3 MSW & cprw, system\_cprw, \_noid, and FGMRES(20) versions; counts, runs in parallel & fixed & No. The BiCGStab rows equal \path{D_B_ML8_*}. \\
+\path{A_INEXACT_IT}, \path{A_INEXACT_TOL} & x20ml8bhp\_1m & \path{system_cprw_noid_inexact_itN} (N = 1, 2, 3, 5, 10) and \path{_tolT} (T = 1e-1 to 1e-6) & pre-fix & No (Section~\ref{sec:paperkrylov} quotes them). \\
+\path{B_ML8_BHP_1M}, \path{B2_ML8_BHP_1M}, \path{B[2]_X20_ML8_S2_24M[_ID]}, \path{B2_X20_ML8_S2_6M} & x20 fishbone decks & cprw, cprw\_fgmres, system\_cprw[\_noid]\_fgmres & pre-fix (System rows) & Not with the paper's configurations. Our \path{fishbone_x20} benchmark (Section~\ref{sec:fishbone}) ran the same decks with ours (maxiter 40, GMRES, Hypre on the GPU). \\
+\path{V_FIX_SPE9}, \path{V_FIX_MSW} & SPE9, Sector-MSW & cprw against system\_cprw\_equiv & fix check & The 12 Dec check after porting the fix (\path{stress_case/experiments_comparison.md}): SPE9 as his; on Sector-MSW the equivalent config needs 833 linear iterations against CPRW's 820, not his exact match. \\
+\path{A_ML8_*}, \path{A2_*}, \path{A_MODEL3_MSW}, System rows of \path{B_SPE9/NORNE/SECTOR_MSW}, \path{screen.csv} & various & FGMRES versions, ECMOR set, screen of Norne, Drogon, model2, model3 & pre-fix & Superseded by the \path{C_*} and \path{D_*} blocks; not needed. \\
+\texttt{campaign3.sh} \path{F_*} blocks (22--23 Nov) & ml8s1/2, SPE9, Sector-MSW, Norne, x20 fishbone & matched classic/System pairs (\path{contract_d}, \texttt{noid}), inexact sweeps with \texttt{--well-stats}, \path{well_transfer} variants & fixed & Not run here; our copy has no \path{F_*} tables, so whether he ran them is unknown. \\
+Handoff open items R2, B4, T4, T5 & -- & frozen-system equivalence, well-solve timers, $r_\text{bhp}$ toggle, scaling decks & -- & R2, T4, T5: no. B4 in part: on x20 the well solve changes the CPU run time by about 3\,\% (Section~\ref{sec:wellbench}). \\
+\bottomrule
+\end{longtable}}
+
+\paragraph{What is missing for the paper.}
+\begin{itemize}
+\item \textbf{System-CPRW without the identity row} (\texttt{system\_cprw\_noid}). It is his largest fishbone result: on ml8s1 866 linear iterations against 1674 for CPRW, on ml8s2 911 against 1682 (fixed build), and neither its physics nor stage~0 nor its inexact variants were run here. One experiment \texttt{paper/cg\_noid} (the noid config on the five decks, 3 repeats, physics against CPRW) would take about half an hour.
+\item \textbf{The inexact sweep on the fixed build} (\texttt{F\_BHP\_1M\_INEXACT}): his \texttt{A\_INEXACT\_*} tables predate the fix.
+\item \textbf{The x20 fishbone decks with the paper's configurations}, if the paper keeps them: his System rows there are pre-fix.
+\item \textbf{R2}, the frozen-system equivalence check. Nobody has run it; the full-simulation matches on SPE9 and Sector-MSW are evidence, not a proof.
+\end{itemize}
+
+\paragraph{Conclusions of this part.}
+\begin{itemize}
+\item \textbf{Physics.} With the exact well solve, each system method gives the reservoir solution of its classic counterpart within 0.1\,\% on all five decks (Section~\ref{sec:paper}).
+\item \textbf{Cost on the CPU.} System-CPRW and CPRW cost the same within a few per cent with the paper's settings.
+\item \textbf{Stage~0} gives nothing with the exact well solve, and cuts the linear iterations by 6--76\,\% with fixed inexact ones, which it makes usable under BiCGStab(20) (Section~\ref{sec:paperinexact}).
+\item \textbf{Inexact well solves.} At tol 0.005 they move the fishbone results by up to 0.5\,\%; at tol 1e-4 the difference falls into the spread of the exact methods, so it is a path effect, not a bias. Elyes's Krylov inner solves need about 5 iterations to match the exact solve. One iteration breaks down (3.7--3.8$\times$ the linear iterations on Sector-MSW and msw1, with System-CPR too) because of the single Krylov step, not because of DILU: one fixed DILU or ILU0 application costs +2 to +12\,\% under FGMRES(20). Under BiCGStab(20) one ILU0 application costs +31 to +34\,\% even on unbranched wells; two sweeps match UMFPACK (Section~\ref{sec:paperkrylov}).
+\end{itemize}
+
+\section{Lessons for the thesis experiments}\label{sec:paperlessons}
+
+What these runs, and comparing them with Elyes's, teach for designing the thesis experiments.
+
+\paragraph{Provenance.}
+\begin{itemize}
+\item \textbf{Publish the code before the campaign.} Elyes's tags were never pushed, and his fix was an uncommitted patch; our \texttt{dev/system-cpr} merge is only local. Every thesis table should name a commit that others can fetch, and the build (compilers, flags, library versions) and the binary's sha256, as Elyes's \texttt{MANIFEST.md} and our \texttt{metadata.txt} do.
+\item \textbf{Archive the raw output with the text.} \path{experiments/results/} is git-ignored. Keep at least \texttt{summary.csv}, the logs and the summary files of every run a chapter quotes.
+\item \textbf{Version the decks and how they were made.} The x20 deck lives untracked in opm-tests and the fishbone decks in two msw-models forks; checksums were needed to show that ours are his. Keep thesis decks in one repository with their generator (\texttt{make\_multilateral.py}) and its parameters.
+\end{itemize}
+
+\paragraph{Measurement.}
+\begin{itemize}
+\item \textbf{Counts are deterministic on the CPU; times are not.} One repeat suffices for iteration counts and physics; timings need at least 3 serial repeats (spread up to 3.5\,\% here). Never time parallel runs: Elyes saw 3--5$\times$ slowdowns, and 12 concurrent flow processes on our workstation hung in the HIP runtime.
+\item \textbf{Know what a counter counts.} OPM's ``Number of timesteps'' includes failed attempts, and its wasted-timestep count is always 0 (cuts come from \texttt{INFOSTEP}). Define every column of every thesis table, and compare with other people's tables only after checking that the definitions match.
+\item \textbf{One build per comparison.} The same configuration gives $-$8 to +7\,\% linear iterations on Elyes's build and ours. Compare only runs of one build, and cross-check against others on a case that should match exactly (SPE9 here).
+\end{itemize}
+
+\paragraph{Correctness before performance.}
+\begin{itemize}
+\item \textbf{Equivalence checks find bugs.} CPRW and its System-CPRW equivalent must give the same iterates with an exact well solve. Their mismatch exposed the stale-AMG bug, which had confounded weeks of System-* results, his and ours. Run such a check (exact pairs, CPU against GPU) at the start of every campaign.
+\item \textbf{Calibrate the physics criterion.} A fixed 0.1\,\% is too strict on path-sensitive decks: two valid exact methods differ by up to 0.21\,\% (field) and 0.29\,\% (wells) on ml8s2. Measure the spread between valid methods, and use a tighter tolerance to separate a path effect from a bias (Section~\ref{sec:paperinexact}). Relative differences over time need a sensible denominator: the 15.9\,\% at day 31 was a 75\,sm$^3$ difference of water production.
+\item \textbf{Claims about an inner solver need to be tested, not inferred.} Our untested explanation for Elyes (\path{stress_case/results_for_elyes.md}), that his breakdown came from DILU not being exact on single-branch wells, was wrong (Section~\ref{sec:paperkrylov}); one run with ILU0 instead of DILU settled it. Our own assumption that ILU0 is exact on Sector-MSW, which made us leave that deck out of Section~\ref{sec:paperinexact}, failed the same test.
+\end{itemize}
+
+\paragraph{Design.}
+\begin{itemize}
+\item \textbf{Vary interacting factors together.} Stage~0 looked useless with the exact well solve and cuts up to 76\,\% with inexact ones. A one-factor-at-a-time study would have dropped it. Cross the factors that plausibly interact (well solve $\times$ stage~0 $\times$ outer solver).
+\item \textbf{The iteration cap shapes robustness results.} With maxiter 20, CPRW on x20ml8s2 takes 62 cuts; with 40, 11 (Section~\ref{sec:fishbone}). Report maxiter, and why each cut happened (linear or Newton failure).
+\item \textbf{Fixed or variable operators.} A Krylov inner solve needs a flexible outer solver, and one inner Krylov iteration is not a cheap exact solve: it breaks down where a single fixed DILU or ILU0 application works. A fixed operator (one or two ILU0 sweeps) works under BiCGStab and GMRES.
+\item \textbf{Exactness depends on well topology, on rounding and on the outer solver.} ILU0 has no fill on single-branch wells, yet under BiCGStab(20) one application costs +34\,\% on Sector-MSW, while under GMRES(40) with Hypre it gave the exact counts; a second sweep removes the difference. Test an inexact well solve on branched and unbranched wells, with the outer solver it will be used with.
+\item \textbf{Measure the cost share before optimising.} On x20 the CPU well solve is about 3\,\% of the run time, so no inexact well solve can gain much there. Measure the well-solve share (Elyes's B4 timers, \texttt{--well-stats}) on the GPU and on decks with many MSWs before arguing for inexact solves.
+\item \textbf{Separate algorithmic from end-to-end claims.} Frozen linear systems (R2: dumped Jacobians, iterate and residual histories) test a preconditioner property without the noise of the nonlinear path; full simulations test robustness and time. Elyes planned both; the thesis should use both.
+\end{itemize}
+
+\paragraph{Thesis experiments suggested by these runs.}
+\begin{itemize}
+\item The identity row off (\texttt{noid}) in our GPU System-CPR, with physics: his largest fishbone gain, never run on our code.
+\item Hypre setup reuse on the GPU: its setup costs 1.4--1.9$\times$ CPRW's (Section~\ref{sec:fishbone}).
+\item The well-solve share on the GPU on generated scaling decks (number of wells, laterals, cells per segment), with fixed inexact well solves and stage~0.
+\end{itemize}
 
 \end{document}
