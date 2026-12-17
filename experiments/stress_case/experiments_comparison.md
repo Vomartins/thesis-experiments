@@ -99,6 +99,11 @@ versus variable inner operator"), and our `well_solver` benchmark already has it
 - This suggests their `it1` breakdown on Sector-MSW comes from choosing **DILU**, which is not exact on a well
   with no branches, more than from inexactness as such. That is a hypothesis worth one check, not something we
   have shown.
+- **Corrected 17 Dec 2026.** Both claims above are wrong in general. (1) ILU0 has no fill on wells without
+  branches, so it is exact only in exact arithmetic: under the paper's BiCGStab(20) one ILU0 application costs
+  +31 to +34% linear iterations on msw1 and x20, and two sweeps match UMFPACK. (2) The `it1` breakdown is not
+  caused by DILU: one inner FGMRES iteration with ILU0 breaks down the same way, and one fixed DILU application
+  under the same FGMRES(20) costs only +2 to +11%. See `claude-docs/benchmarks-december-26.tex`, section "Elyes's Krylov well solves".
 
 **e) How much the well solve costs.** On x20 CPU, replacing UMFPACK with 3 ILU0 sweeps changes linear-solve
 time by about 3% (266 s -> 257 s). Merged vs per-well solves and stage-0 make no difference either. On these

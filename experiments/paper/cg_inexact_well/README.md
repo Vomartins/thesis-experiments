@@ -20,11 +20,16 @@ smoother; Dune AMG coarse solve. CPU, 1 thread, ECL output on.
 Both are fixed linear operators, so BiCGStab stays valid (the paper's own
 `system_cprw_inexact_*` configs are variable: inner FGMRES under outer
 FGMRES). Stage 0 off and on.
-**Decks.** ml8s1 and ml8s2 only. ILU0 is exact on wells without branches
-(standard wells, single-branch MSWs: no fill), so on SPE9, Norne and
-Sector-MSW these well solves equal UMFPACK up to rounding (our December
-`well_solver` benchmark: 1 ILU0 application gave the UMFPACK iterations on
-msw1, norne and x20). The fishbone wells are branched, so ILU0 is inexact.
+**Decks.** ml8s1 and ml8s2 only: the fishbone wells are branched, so ILU0
+is inexact. SPE9, Norne and Sector-MSW were left out on the assumption that
+ILU0, which has no fill on wells without branches (standard wells,
+single-branch MSWs), equals UMFPACK there; our December `well_solver`
+benchmark supported it (one ILU0 application gave the UMFPACK iterations on
+msw1, norne and x20 under GMRES(40) with Hypre). The check runs of 17 Dec
+2026 show that it does not hold under the paper's BiCGStab(20): one ILU0
+application costs +31 to +34% linear iterations on msw1 and Sector-MSW, and
+two sweeps give UMFPACK's counts (`claude-docs/benchmarks-december-26.tex`,
+section "Elyes's Krylov well solves").
 **Repeats.** 3, serial.
 
 **References.** CPR, CPRW and the exact-well-solve System-CPR/System-CPRW runs

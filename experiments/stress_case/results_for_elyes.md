@@ -53,12 +53,25 @@ Hypre). Linear iterations (wall time in s), CPU:
 
 - On single-branch MSWs (msw1, Sector-MSW) and standard wells (Norne), a single ILU0 application already gives the
   same iterations as UMFPACK: ILU0 on a well without branches is an exact factorization (no fill).
+  **Corrected 17 Dec 2026:** this holds with GMRES(40) and Hypre as above, not in general. Under your
+  BiCGStab(20) configurations (`system_cpr`, `system_cprw`), one ILU0 application costs +31 to +34% linear
+  iterations on msw1 and Sector-MSW, and two ILU0 sweeps give UMFPACK's counts exactly. ILU0 has no fill on these
+  wells, so it is exact only in exact arithmetic; we have not checked where the floating-point difference comes
+  from.
 - On the branched fishbone wells (ml8s2) ILU0 is no longer exact: one application costs 30% more linear iterations,
   3 sweeps nearly recover the exact count, 20 sweeps match it.
 - Possible explanation for your `it1` breakdown on Sector-MSW (1504 -> 4759 linear iterations): DILU only modifies
   the diagonal, so it is not exact on a single-branch MSW, while ILU0 is. The breakdown may come from the choice of
   DILU more than from the inexactness itself. We have not tested this; one run of `system_cprw_inexact_it1` with
   ILU0 instead of DILU would decide it.
+  **Corrected 17 Dec 2026: this explanation is wrong.** On a single-branch MSW numbered along the branch the well
+  matrix is block tridiagonal, and there OPM's serial DILU equals ILU0 and the exact LU (in exact arithmetic). We ran
+  the check on our binary with your files (msw1 and Sector-MSW, counts only). One inner FGMRES iteration breaks
+  down with ILU0 as well (Sector-MSW: 5427 linear iterations with ILU0, 5573 with DILU, 1503 exact), and also with
+  System-CPR. One fixed DILU or ILU0 application under the same FGMRES(20) costs only +2 to +12%. So the cause is
+  the single inner Krylov iteration, not DILU; five inner iterations reproduce the exact counts. We have not found
+  the mechanism; your `well_solve_stats` counters (inner residual after the iteration) would show it. Details:
+  `claude-docs/benchmarks-december-26.tex`, section "Elyes's Krylov well solves".
 - Cost of the well solve: on Sector-MSW (CPU) replacing UMFPACK by 3 ILU0 sweeps changes the run time by about 3%,
   close to the noise. Merged versus per-well solves and a leading well solve (stage 0) made no difference either.
   On these decks the well solve is not the CPU bottleneck, which limits what inexact well solves can gain here

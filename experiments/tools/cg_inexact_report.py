@@ -128,8 +128,12 @@ def main():
           "(`loopsolver`, tol 1e-30). Both are fixed linear operators, so BiCGStab stays valid. "
           "Stage 0 = `leading_well_solve: true`.",
           "- Decks: " + "; ".join(f"{cp.DECKS[d]} = `{cp.DECK_FILES[d]}`" for d in decks) + ". "
-          "Only the fishbone decks: their wells are branched, so ILU0 is inexact. On wells without "
-          "branches (SPE9, Norne, Sector-MSW) ILU0 has no fill and equals the exact solve.",
+          "Only the fishbone decks: their wells are branched, so ILU0 is inexact. The other paper "
+          "decks (SPE9, Norne, Sector-MSW) were left out on the assumption that ILU0, which has no "
+          "fill on wells without branches, equals the exact solve there. The check runs of 17 Dec "
+          "2026 disprove this for Sector-MSW under BiCGStab(20): one ILU0 application costs +34% "
+          "linear iterations, two sweeps give UMFPACK's counts (claude-docs/"
+          "benchmarks-december-26.tex, section \"Elyes's Krylov well solves\").",
           "- CPR, CPRW and UMFPACK rows come from the reference run (same binary; CPU counts are "
           "deterministic). Times across the two runs are only roughly comparable; the stage-0 "
           "comparison (section 3) stays within this run.",
