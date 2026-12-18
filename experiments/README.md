@@ -31,8 +31,9 @@ was produced through it.
 - `cpu_gpu_hypre`: Hypre on the GPU stays close to Hypre on the CPU
   (consistency within 10%, not equality);
 - `well_solve`: all exact well solves agree (on each backend);
-- `solution`: system_cpr does not change the physics compared with CPRW
-  (cumulative production within 0.1%).
+- `solution`: the full-space formulation does not change the physics compared
+  with its Schur-reduced counterpart, System-CPR against CPR and System-CPRW
+  against CPRW (cumulative production within 0.1%).
 
 `benchmark/` measures cost:
 - `outer_solver`;
@@ -47,6 +48,7 @@ validations after every change to the stack.
 
 ```
 syscpr_<smoother>_<coarse>_<well>_<outer><maxit>[_<flag>...]
+cpr_<smoother>_<coarse>_<outer><maxit>[_<flag>...]
 cprw_<smoother>_<coarse>_<outer><maxit>[_<flag>...]
 ```
 

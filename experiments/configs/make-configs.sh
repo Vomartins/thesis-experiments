@@ -11,7 +11,11 @@
 #
 # Name grammar (fields separated by '_'):
 #   syscpr_<smoother>_<coarse>_<well>_<outer>[_<flag>...]
+#   cpr_<smoother>_<coarse>_<outer>[_<flag>...]
 #   cprw_<smoother>_<coarse>_<outer>[_<flag>...]
+#
+#   syscpr is the full system (wells kept); cpr and cprw are the Schur-reduced
+#   system (wells eliminated), cprw with the wells in the pressure stage.
 #
 #   smoother  dilu | ilu0 | paroverilu0     reservoir smoother and CPR fine smoother
 #   coarse    amg | hypre | ilu0            CPR coarse solve (Dune AMG, Hypre
@@ -27,7 +31,10 @@
 #   flags     ps0      CPR post_smooth = 0
 #             addwells pressure stage on reservoir + wells (CPRW stage), syscpr only
 #             rowsum   well_coarse_diagonal = row_sum, syscpr only
-#             stage0   leading_well_solve (well solve before the pressure stage)
+#             autodiag well_coarse_diagonal = auto (as CPRW: contract D for standard
+#                      wells, row sum for multisegment wells), syscpr only
+#             ident    identity coarse row for pressure-controlled wells (as CPRW), syscpr only
+#             stage0  leading_well_solve (well solve before the pressure stage)
 #             perwell  per_well_solve (one well solver per well)
 #             v2       outer solver verbosity 2 (residual history in the log)
 #             tol<x>   outer tolerance x instead of 0.005, e.g. tol1e-6
@@ -112,8 +119,8 @@ program() {
             [ ${#f[@]} -ge 5 ] || die "${name}: syscpr needs smoother_coarse_well_outer"
             cpr=.preconditioner.reservoir_solver.preconditioner
             smoother=${f[1]} coarse=${f[2]} well=${f[3]} outer=${f[4]} i=5 ;;
-        cprw)
-            [ ${#f[@]} -ge 4 ] || die "${name}: cprw needs smoother_coarse_outer"
+        cpr|cprw)
+            [ ${#f[@]} -ge 4 ] || die "${name}: ${prec} needs smoother_coarse_outer"
             cpr=.preconditioner
             smoother=${f[1]} coarse=${f[2]} well="" outer=${f[3]} i=4 ;;
         *) die "${name}: unknown preconditioner '${prec}'" ;;
@@ -154,10 +161,12 @@ program() {
             tol*)
                 [[ ${flag} =~ ^tol([0-9.]+(e-?[0-9]+)?)$ ]] || die "${name}: bad flag '${flag}'"
                 echo "| .tol = \"${BASH_REMATCH[1]}\"" ;;
-            addwells|rowsum|stage0|perwell)
+            addwells|rowsum|autodiag|ident|stage0|perwell)
                 [ "${prec}" = syscpr ] || die "${name}: flag '${flag}' is syscpr only" ;;&
             addwells) echo "| ${cpr}.add_wells = \"true\"" ;;
             rowsum) echo "| .preconditioner.well_coarse_diagonal = \"row_sum\"" ;;
+            autodiag) echo "| .preconditioner.well_coarse_diagonal = \"auto\"" ;;
+            ident) echo "| .preconditioner.well_identity_on_pressure_control = \"true\"" ;;
             stage0) echo "| .preconditioner.leading_well_solve = \"true\"" ;;
             perwell) echo "| .preconditioner.per_well_solve = \"true\"" ;;
             *) die "${name}: unknown flag '${flag}'" ;;
@@ -184,7 +193,7 @@ referenced() {
 }
 
 case ${1:-} in
-    "") sed -n '2,42p' "$0"; exit 1 ;;
+    "") sed -n '2,49p' "$0"; exit 1 ;;
     --all)
         mapfile -t names < <(referenced)
         for n in "${names[@]}"; do generate "${n}" "${HERE}/${n}.json"; done

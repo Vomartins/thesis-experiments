@@ -2,13 +2,14 @@
 """Compare the production of each config with a reference, from the summary files.
 
 Usage:
-    python3 compare_summary.py <results/.../<id>> [--ref CONFIG] [--acc cpu|gpu]
-                               [--rep K] [--tol PCT]
+    python3 compare_summary.py <results/.../<id>> [--ref CONFIG | --pair REF=GLOB...]
+                               [--acc cpu|gpu] [--rep K] [--tol PCT]
 
 For every deck of the run directory (made by run.sh), reads
 <deck>/<config>_<acc>_r<K>/*.SMSPEC of every config with opm-common's `summary`
 tool (env SUMMARY, default ../opm-common/build/bin/summary). The reference is the
-cprw config if there is one, else the first config.
+cprw config if there is one, else the first config. With --pair (repeatable),
+only the configs matching GLOB are compared, each against REF.
 
 Compared: cumulative oil, water and gas production and water and gas injection
 (F?PT, F?IT, and W?PT:<well>, W?IT:<well>) at every report step. The
@@ -19,11 +20,13 @@ Pass: every difference at the last report step is within --tol percent
 (default 0.1). The largest difference over all report steps is printed as
 well; it shows a drift that cancels by the end.
 
-Plots in <deck>/compare_<acc>/: field rates over all timesteps, and the field
-cumulative differences over the report steps.
+Plots in <deck>/compare_<acc>/ (with --pair, <deck>/compare_<acc>_<REF>/): field
+rates over all timesteps, and the field cumulative differences over the report
+steps.
 """
 
 import argparse
+import fnmatch
 import os
 import subprocess
 import sys
@@ -149,10 +152,20 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run_dir", type=Path, help="results/<group>/<experiment>/<id>")
     ap.add_argument("--ref", help="reference config (default: cprw_*, else the first)")
+    ap.add_argument("--pair", action="append", default=[], metavar="REF=GLOB",
+                    help="compare the configs matching GLOB with REF (repeatable)")
     ap.add_argument("--acc", default="cpu", choices=["cpu", "gpu"])
     ap.add_argument("--rep", type=int, default=1)
     ap.add_argument("--tol", type=float, default=0.1, help="percent (default 0.1)")
     args = ap.parse_args()
+    if args.ref and args.pair:
+        ap.error("--ref and --pair are exclusive")
+    pairs = {}   # REF -> GLOBs; one comparison (and plot directory) per REF
+    for p in args.pair:
+        ref, sep, pattern = p.partition("=")
+        if not sep:
+            ap.error("--pair takes REF=GLOB")
+        pairs.setdefault(ref, []).append(pattern)
 
     failures = []
     for deck_dir in sorted(d for d in args.run_dir.iterdir() if d.is_dir()):
@@ -160,6 +173,17 @@ def main():
         runs = {r.name[: -len(suffix)]: r for r in sorted(deck_dir.glob(f"*{suffix}"))
                 if any(r.glob("*.SMSPEC"))}
         if len(runs) < 2:
+            continue
+        if pairs:
+            for ref, patterns in pairs.items():
+                if ref not in runs:
+                    sys.exit(f"{deck_dir.name}: reference config {ref} not found")
+                sub = {ref: runs[ref]}
+                sub.update({c: r for c, r in runs.items()
+                            if any(fnmatch.fnmatchcase(c, p) for p in patterns)})
+                if len(sub) > 1:
+                    failures += compare_deck(deck_dir, sub, ref, args.tol,
+                                             deck_dir / f"compare_{args.acc}_{ref}")[0]
             continue
         ref = args.ref or next((c for c in runs if c.startswith("cprw")), next(iter(runs)))
         if ref not in runs:
