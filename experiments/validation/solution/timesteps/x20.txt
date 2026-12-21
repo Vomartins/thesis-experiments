@@ -1,0 +1,39 @@
+-- accepted time steps (end times, days since the start), union of:
+--   results/validation/solution_convergence/20261218/fixed_tight/x20/cpr_paroverilu0_amg_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/x20/cprw_paroverilu0_amg_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/x20/syscpr_paroverilu0_amg_umfpack_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/x20/syscpr_paroverilu0_amg_umfpack_gmres40_cpu_r1
+1
+2.8
+8.2
+15.76
+21.2581818182
+26.1290909091
+31
+41.716
+52.432
+60
+70.5952
+78.3008
+85.1502222222
+91
+106.209422222
+113.604711111
+121
+137.269635556
+144.634817778
+152
+168.203400889
+182
+195.796599111
+213
+228.5
+244
+259.5
+274
+288.5
+305
+320
+335
+350
+366

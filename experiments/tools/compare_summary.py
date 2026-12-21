@@ -3,7 +3,7 @@
 
 Usage:
     python3 compare_summary.py <results/.../<id>> [--ref CONFIG | --pair REF=GLOB...]
-                               [--acc cpu|gpu] [--rep K] [--tol PCT]
+                               [--acc cpu|gpu] [--rep K] [--tol PCT] [--same-steps]
 
 For every deck of the run directory (made by run.sh), reads
 <deck>/<config>_<acc>_r<K>/*.SMSPEC of every config with opm-common's `summary`
@@ -18,7 +18,11 @@ so wells that produce almost nothing do not dominate.
 
 Pass: every difference at the last report step is within --tol percent
 (default 0.1). The largest difference over all report steps is printed as
-well; it shows a drift that cancels by the end.
+well; it shows a drift that cancels by the end. With --same-steps, each config
+must also have taken exactly the accepted time steps of the reference (from the
+INFOSTEP files, flow option --output-extra-convergence-info=steps): different
+time steps give different discrete solutions, so the comparison would no longer
+isolate the linear solver.
 
 Plots in <deck>/compare_<acc>/ (with --pair, <deck>/compare_<acc>_<REF>/): field
 rates over all timesteps, and the field cumulative differences over the report
@@ -58,7 +62,28 @@ def vectors(case):
     return set(out.split())
 
 
-def compare_deck(deck_dir, runs, ref, tol, out_dir):
+def accepted_steps(run):
+    """End times (days) of the accepted time steps, from the INFOSTEP file."""
+    rows = [line.split() for line in next(run.glob("*.INFOSTEP")).read_text().splitlines()[1:]]
+    return [round(float(r[0]) + float(r[1]), 6) for r in rows if r and r[-1] == "1"]
+
+
+def step_differences(runs, ref):
+    """{config: message} for the configs whose accepted time steps differ from ref's."""
+    expected = accepted_steps(runs[ref])
+    out = {}
+    for c, r in runs.items():
+        steps = accepted_steps(r)
+        if c != ref and steps != expected:
+            i = next((i for i, (a, b) in enumerate(zip(steps, expected)) if a != b),
+                     min(len(steps), len(expected)))
+            at = min(steps[i:i + 1] + expected[i:i + 1])
+            out[c] = (f"time steps differ from {ref} from {at:g} d on "
+                      f"({len(steps)} vs {len(expected)} accepted)")
+    return out
+
+
+def compare_deck(deck_dir, runs, ref, tol, out_dir, same_steps=False):
     """Print the tables, write the plots, return (failures, stats).
 
     stats[config] = {"vectors": {key: (final%, max%)} for the field
@@ -79,6 +104,12 @@ def compare_deck(deck_dir, runs, ref, tol, out_dir):
     failures = []
     stats = {}
     print(f"\n=== {deck_dir.name}: reference {ref}, {n} report steps, {len(wells)} wells ===")
+    if same_steps:
+        differ = step_differences(runs, ref)
+        failures += [f"{deck_dir.name} {c}: {m}" for c, m in differ.items()]
+        print(f"time steps: {len(accepted_steps(runs[ref]))} accepted, "
+              + ("; ".join(f"{c} {m}" for c, m in differ.items()) if differ
+                 else "the same in every config"))
     print(f"{'config':<44} {'vector':<14} {'reference':>13} {'final diff%':>11} {'max diff%':>9}")
     for c in cum:
         if c == ref:
@@ -157,6 +188,8 @@ def main():
     ap.add_argument("--acc", default="cpu", choices=["cpu", "gpu"])
     ap.add_argument("--rep", type=int, default=1)
     ap.add_argument("--tol", type=float, default=0.1, help="percent (default 0.1)")
+    ap.add_argument("--same-steps", action="store_true",
+                    help="fail if a config's accepted time steps differ from the reference's")
     args = ap.parse_args()
     if args.ref and args.pair:
         ap.error("--ref and --pair are exclusive")
@@ -183,18 +216,21 @@ def main():
                             if any(fnmatch.fnmatchcase(c, p) for p in patterns)})
                 if len(sub) > 1:
                     failures += compare_deck(deck_dir, sub, ref, args.tol,
-                                             deck_dir / f"compare_{args.acc}_{ref}")[0]
+                                             deck_dir / f"compare_{args.acc}_{ref}",
+                                             args.same_steps)[0]
             continue
         ref = args.ref or next((c for c in runs if c.startswith("cprw")), next(iter(runs)))
         if ref not in runs:
             sys.exit(f"{deck_dir.name}: reference config {ref} not found")
-        failures += compare_deck(deck_dir, runs, ref, args.tol, deck_dir / f"compare_{args.acc}")[0]
+        failures += compare_deck(deck_dir, runs, ref, args.tol, deck_dir / f"compare_{args.acc}",
+                                 args.same_steps)[0]
 
     print()
     for f in failures:
         print(f"MISMATCH: {f}")
     if not failures:
-        print(f"compare summary: all cumulatives within {args.tol}% of the reference")
+        print(f"compare summary: all cumulatives within {args.tol}% of the reference"
+              + (", on the same time steps" if args.same_steps else ""))
     sys.exit(1 if failures else 0)
 
 

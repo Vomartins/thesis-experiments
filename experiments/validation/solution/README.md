@@ -2,21 +2,41 @@
 
 **Question.** Does the full-space reformulation change the simulated solution?
 
-**Hypothesis.** Each full-space config and its Schur-reduced counterpart
-converge every Newton step to the same nonlinear tolerances, so their produced
-and injected volumes agree. The linear tolerance (0.005) is relative to
-different residuals (the full system against the reduced reservoir system), so
-the Newton paths and timesteps can differ.
-Instantaneous rates are not a good measure: the configs take different
-timesteps, so a breakthrough happens a step earlier or later and the rate at a
-report step can differ by several percent. Cumulative volumes integrate that
-out.
+**Hypothesis.** Each full-space config and its Schur-reduced counterpart solve
+the same discrete problem when they take the same time steps. Newton then
+converges both to the same solution, up to the Newton tolerances, so their
+produced and injected volumes agree, and the difference shrinks with the
+tolerances. The linear tolerance (0.005) is relative to different residuals
+(the full system against the reduced reservoir system), which only changes the
+path to that solution.
+
+With adaptive time steps this cannot be tested: the preconditioner changes the
+Newton iterations, the controller chooses the steps from them, and the
+backward-Euler solutions of two different step sequences differ (by up to
+0.33% in run 20261218_151515, as much as CPR and CPRW differ from each other;
+see "Free time steps" below). The experiment therefore pins the time steps.
 
 **Fixed.** CPU; GMRES(40), tol 0.005; paroverilu0 + Dune AMG in every pair
 (`paroverilu0` reservoir smoother and CPR fine smoother, Dune AMG coarse
 solve); `--matrix-add-well-contributions=false` (the run.sh default: CPR and
 CPRW apply the Schur complement without forming it); ECL output on (the
 summary files are what is compared).
+- Time steps: `--time-step-control=hardcoded`, one list per deck in
+  `timesteps/<deck>.txt` (see "Time steps"); `--newton-max-iterations=100`,
+  because a step that fails is cut and the run leaves the list.
+- Newton tolerances 100x tighter than OPM's defaults, nothing relaxed:
+  CNV 1e-4 (also relaxed, `--relaxed-max-pv-fraction=0`), MB 1e-9 (also
+  relaxed), wells 1e-6 (relaxed flow 1e-6), well control 1e-9, MSW pressure
+  10 Pa (also relaxed).
+- Well control switching unlimited (`--maximum-number-of-well-switches=99`).
+  By default OPM freezes a well's control once it has switched to the same
+  control 3 times in a step, at whichever control the Newton path left it.
+  The frozen control can violate a limit: on norne, CPRW kept injector C-1H on
+  rate control at 653 bar against a 600 bar BHP limit (day 2510), while
+  System-CPRW switched it to BHP. That one freeze made the CPRW pair differ by
+  0.016% with everything else identical; without the limit both pairs agree
+  within 2e-5%.
+
 **Varied.**
 - Preconditioner: full-space vs Schur-reduced, in two pairs:
   - System-CPR (`syscpr_*_gmres40`) against CPR
@@ -46,27 +66,54 @@ summary files are what is compared).
 MSW in these decks has many (msw1, x20, ml8s1), so it matches CPRW
 everywhere. A one-segment MSW would get contracted D, unlike CPRW.
 
-**Output.** `post()` runs `tools/compare_summary.py --tol 0.1` with one
-`--pair` per reference: `syscpr_*_gmres40` against CPR, `syscpr_*_addwells_*`
-against CPRW. It reads the summary files with opm-common's `summary` tool and
-compares, against the Schur-reduced run of the pair, the cumulative oil, water
-and gas production and the water and gas injection, for the field and every
-well, at every report step. A well's difference is divided by the field
-cumulative of the same quantity. Plots in `<deck>/compare_cpu_<reference>/`:
-`field_rates.png` (all timesteps) and `field_cumulative_diff.png`.
+**Time steps.** `timesteps/<deck>.txt` lists the end times of the steps in
+days (made by `tools/timesteps.py`; its `--` header names the runs it came
+from). A list must be one on which every config converges every step: CPR's
+own steps of run 20261218_151515 were the first list, and where a config
+failed a step on it, the union of the accepted steps of all configs (norne,
+msw1, ml8s1). x20 is CPR's list unchanged. ml8s1 was refined once more after
+the switch limit was raised: its step from 60 d then needed 93-101 Newton
+iterations, and three configs failed it. Calibration runs:
+`results/validation/solution_convergence/20261218`. After a change of the
+stack, a config may fail a step that converged before: the step check then
+fails, and the list is refined the same way.
 
-**Pass.** Every run exits 0, and every difference at the last report step is
-within 0.1%. The largest difference over all report steps is printed too; a
-large one that shrinks again is a breakthrough-timing effect, not drift.
+**Output.** `post()` runs `tools/compare_summary.py --tol 0.001 --same-steps`
+with one `--pair` per reference: `syscpr_*_gmres40` against CPR,
+`syscpr_*_addwells_*` against CPRW. It checks that each config took exactly
+the reference's accepted time steps (`INFOSTEP`), then reads the summary
+files with opm-common's `summary` tool and compares, against the
+Schur-reduced run of the pair, the cumulative oil, water and gas production
+and the water and gas injection, for the field and every well, at every
+report step. A well's difference is divided by the field cumulative of the
+same quantity. Plots in `<deck>/compare_cpu_<reference>/`: `field_rates.png`
+(all timesteps) and `field_cumulative_diff.png`.
 
-**Previous version (until 18 Dec 2026).** The experiment compared system_cpr
-(dilu smoother, Hypre coarse solve; umfpack, 3 and 10 ILU0 sweeps) with CPRW
-(paroverilu0, Dune AMG) on norne2b and msw1, so smoother, coarse solve and
-formulation changed at once. Observed (run 20261206_204651): final
-differences at most 0.05% (msw1 FGPT) and 0.014% (norne2b FWPT), wells at most
-0.05%. msw1 peaks at 3.9% (FWPT, early water) and 2.2% (FGPT, gas breakthrough
-at ~730 d), then falls back. The three system_cpr well solves give the same
-result on msw1.
+**Pass.** Every run exits 0; in each pair both runs take the same time steps
+(otherwise the comparison is invalid); every difference at the last report
+step is within 0.001%. The summary files store single precision, so about
+1e-5% (one unit in the last place) is the smallest visible difference; with
+these settings the calibration runs measured 2e-6 to 1.3e-5%.
+
+**Free time steps (context).** Run 20261218_151515 ran the same pairs with
+adaptive time steps and default tolerances, the comparison a user of the
+simulator sees. Final differences: up to 0.15% on msw1, 0.33% on ml8s1, 0.31%
+on x20, 0.014% on norne; CPR against CPRW differs as much (0.19% on ml8s1).
+They peak at 1.3-6.5% at breakthrough and shrink by the end. On the same time
+steps with default tolerances they fall to at most 0.0033%. Write-up:
+`claude-docs/solution_validation_convergence_check.tex`.
+
+**Previous versions.**
+- Until 18 Dec 2026 (second design): the same pairs with adaptive time steps
+  and default tolerances, pass within 0.1%; failed in run 20261218_151515 (16
+  differences above 0.1%), see "Free time steps".
+- Until 18 Dec 2026 (first design): system_cpr (dilu smoother, Hypre coarse
+  solve; umfpack, 3 and 10 ILU0 sweeps) against CPRW (paroverilu0, Dune AMG)
+  on norne2b and msw1, so smoother, coarse solve and formulation changed at
+  once. Observed (run 20261206_204651): final differences at most 0.05% (msw1
+  FGPT) and 0.014% (norne2b FWPT), wells at most 0.05%. msw1 peaks at 3.9%
+  (FWPT, early water) and 2.2% (FGPT, gas breakthrough at ~730 d), then falls
+  back. The three system_cpr well solves give the same result on msw1.
 
 The DBG production report used before (`compare_dbg.py`, now removed) only
 exists for decks that request it (RPTSCHED). norne2b does not, so that

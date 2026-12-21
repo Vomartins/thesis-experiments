@@ -1,0 +1,98 @@
+-- accepted time steps (end times, days since the start), union of:
+--   results/validation/solution_convergence/20261218/fixed/msw1/cpr_paroverilu0_amg_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed/msw1/cprw_paroverilu0_amg_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed/msw1/syscpr_paroverilu0_amg_loopilu0m10_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed/msw1/syscpr_paroverilu0_amg_loopilu0m10_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed/msw1/syscpr_paroverilu0_amg_loopilu0m3_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed/msw1/syscpr_paroverilu0_amg_loopilu0m3_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed/msw1/syscpr_paroverilu0_amg_umfpack_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed/msw1/syscpr_paroverilu0_amg_umfpack_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/msw1/cpr_paroverilu0_amg_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/msw1/cprw_paroverilu0_amg_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/msw1/syscpr_paroverilu0_amg_loopilu0m10_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/msw1/syscpr_paroverilu0_amg_loopilu0m10_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/msw1/syscpr_paroverilu0_amg_loopilu0m3_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/msw1/syscpr_paroverilu0_amg_loopilu0m3_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/msw1/syscpr_paroverilu0_amg_umfpack_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixed_tight/msw1/syscpr_paroverilu0_amg_umfpack_gmres40_cpu_r1
+1
+4
+13
+22
+31
+45.5
+60
+74.5
+82.75
+91
+109.15
+121
+132.85
+152
+182
+213
+244
+274
+305
+335
+366
+397
+425
+456
+486
+517
+547
+578
+609
+639
+670
+685
+700
+710.23
+731
+762
+790
+805.5
+810.615
+814.04205
+821
+827.888888889
+839.444444444
+851
+866.5
+882
+897
+912
+943
+974
+1004
+1035
+1065
+1096
+1106.23
+1127
+1155
+1186
+1195.9
+1216
+1226.23
+1247
+1277
+1308
+1339
+1369
+1400
+1430
+1461
+1492
+1521
+1552
+1582
+1613
+1643
+1674
+1705
+1735
+1766
+1796
+1827
