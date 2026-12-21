@@ -95,6 +95,18 @@ step is within 0.001%. The summary files store single precision, so about
 1e-5% (one unit in the last place) is the smallest visible difference; with
 these settings the calibration runs measured 2e-6 to 1.3e-5%.
 
+**Observed on dev/system-cpr@8284929e6 (run 20261221_200401, main@895b5db).**
+Pass. Every run took its deck's committed steps (353 norne, 81 msw1, 87 ml8s1,
+34 x20) without a failed step. Largest final difference, System-CPR vs CPR and
+System-CPRW vs CPRW (field and wells, over the three well solves):
+- norne: 4.3e-6% and 2.2e-6%;
+- msw1: 1.3e-5% and 1.1e-5%;
+- ml8s1: 7.4e-6% and 1.0e-5%;
+- x20: 6.2e-6% and 3.1e-6%.
+
+The runs equal the calibration runs (every summary vector except `TCPU`, and
+the iteration counts): the CPU runs are deterministic.
+
 **Free time steps (context).** Run 20261218_151515 ran the same pairs with
 adaptive time steps and default tolerances, the comparison a user of the
 simulator sees. Final differences: up to 0.15% on msw1, 0.33% on ml8s1, 0.31%
