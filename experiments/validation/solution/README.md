@@ -99,7 +99,7 @@ these settings the calibration runs measured 2e-6 to 1.3e-5%.
 Pass. Every run took its deck's committed steps (353 norne, 81 msw1, 87 ml8s1,
 34 x20) without a failed step. Largest final difference, System-CPR vs CPR and
 System-CPRW vs CPRW (field and wells, over the three well solves):
-- norne: 4.3e-6% and 2.2e-6%;
+- norne: 4.3e-6% and 2.1e-6%;
 - msw1: 1.3e-5% and 1.1e-5%;
 - ml8s1: 7.4e-6% and 1.0e-5%;
 - x20: 6.2e-6% and 3.1e-6%.

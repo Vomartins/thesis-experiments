@@ -770,7 +770,7 @@ run in the verification (Table~\ref{tab:verify}).}\label{tab:freeze}
 Comparison & final & worst & final & worst \\
 \midrule
 System-CPR (UMFPACK) vs CPR & $8.6\cdot10^{-6}$ & $6.6\cdot10^{-5}$ & $4.3\cdot10^{-6}$ & $6.6\cdot10^{-5}$ \\
-System-CPRW (UMFPACK) vs CPRW & $1.6\cdot10^{-2}$ & $2.0\cdot10^{-2}$ & $2.2\cdot10^{-6}$ & $3.4\cdot10^{-5}$ \\
+System-CPRW (UMFPACK) vs CPRW & $1.6\cdot10^{-2}$ & $2.0\cdot10^{-2}$ & $2.1\cdot10^{-6}$ & $3.3\cdot10^{-5}$ \\
 CPR vs CPRW & $1.5\cdot10^{-5}$ & $1.6\cdot10^{-4}$ & $1.5\cdot10^{-5}$ & $1.6\cdot10^{-4}$ \\
 \bottomrule
 \end{tabular}
@@ -794,7 +794,9 @@ configurations, which cut it and took 6 extra steps (Section~\ref{sec:failexampl
 union of the 8 runs' accepted steps (87
 steps) became ml8s1's list; on it no configuration fails a step (at most 36 Newton iterations
 per step), all 8 take the same steps, and both pairs pass. Table~\ref{tab:verify} gives the
-differences; every comparison of a pair is within $1.3\cdot10^{-5}$\,\%, one unit in the last
+differences, and Table~\ref{tab:verifyfull} repeats them in the layout of
+Tables~\ref{tab:convfinal} and~\ref{tab:convworst}; every comparison of a pair is within
+$1.3\cdot10^{-5}$\,\%, one unit in the last
 place of the summary files; CPR against CPRW and System-CPR against System-CPRW are within
 $1.5\cdot10^{-5}$\,\%.
 
@@ -812,12 +814,67 @@ Comparison & norne & msw1 & ml8s1 & x20 \\
 SysCPR UMFPACK vs CPR & 4.3e-6 (6.6e-5) & 1.3e-5 (2.3e-5) & 7.4e-6 (5.3e-5) & 6.2e-6 (1.1e-5) \\
 SysCPR ILU0$\times$3 vs CPR & 4.3e-6 (6.6e-5) & 1.3e-5 (2.3e-5) & 7.4e-6 (5.2e-5) & 6.2e-6 (1.1e-5) \\
 SysCPR ILU0$\times$10 vs CPR & 4.3e-6 (6.6e-5) & 1.3e-5 (2.3e-5) & 7.4e-6 (5.3e-5) & 6.2e-6 (1.1e-5) \\
-SysCPRW UMFPACK vs CPRW & 2.2e-6 (3.4e-5) & 1.1e-5 (1.2e-5) & 7.4e-6 (1.1e-5) & 3.1e-6 (1.0e-5) \\
-SysCPRW ILU0$\times$3 vs CPRW & 2.2e-6 (3.4e-5) & 1.1e-5 (1.2e-5) & 1.0e-5 (2.1e-5) & 3.1e-6 (1.0e-5) \\
-SysCPRW ILU0$\times$10 vs CPRW & 2.2e-6 (3.4e-5) & 1.1e-5 (1.2e-5) & 6.7e-6 (1.1e-5) & 3.1e-6 (1.0e-5) \\
+SysCPRW UMFPACK vs CPRW & 2.1e-6 (3.3e-5) & 1.1e-5 (1.2e-5) & 7.4e-6 (1.1e-5) & 3.1e-6 (1.0e-5) \\
+SysCPRW ILU0$\times$3 vs CPRW & 2.1e-6 (3.3e-5) & 1.1e-5 (1.2e-5) & 1.0e-5 (2.1e-5) & 3.1e-6 (1.0e-5) \\
+SysCPRW ILU0$\times$10 vs CPRW & 2.1e-6 (3.3e-5) & 1.1e-5 (1.2e-5) & 6.7e-6 (1.1e-5) & 3.1e-6 (1.0e-5) \\
 \midrule
 CPR vs CPRW & 1.5e-5 (1.6e-4) & 1.1e-5 (7.4e-5) & 6.7e-6 (1.1e-4) & 6.2e-6 (1.1e-5) \\
 SysCPR vs SysCPRW (UMFPACK) & 1.5e-5 (1.6e-4) & 1.3e-5 (8.2e-5) & 1.5e-5 (7.1e-5) & 3.1e-6 (1.0e-5) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Final settings (pinned steps on the committed lists, tight tolerances, switch limit
+99) in the layout of Tables~\ref{tab:convfinal} and~\ref{tab:convworst}: final difference
+(last report step) and worst difference over all report steps, largest over the field and
+well cumulatives, in \% of the field cumulative. Every comparison is between runs with
+identical accepted time steps. Italic rows: two configurations of the same kind. Runs as in
+Table~\ref{tab:verify}; the campaign of Section~\ref{sec:campaign2} gives the same
+values.}\label{tab:verifyfull}
+\begin{tabular}{llrr}
+\toprule
+ & & \multicolumn{2}{c}{Pinned, tight, limit 99} \\
+\cmidrule(lr){3-4}
+Deck & Comparison & final & worst \\
+\midrule
+norne & System-CPR, UMFPACK vs CPR & $4.3\cdot10^{-6}$ & $6.6\cdot10^{-5}$ \\
+ & System-CPR, ILU0 $\times$3 vs CPR & $4.3\cdot10^{-6}$ & $6.6\cdot10^{-5}$ \\
+ & System-CPR, ILU0 $\times$10 vs CPR & $4.3\cdot10^{-6}$ & $6.6\cdot10^{-5}$ \\
+ & System-CPRW, UMFPACK vs CPRW & $2.1\cdot10^{-6}$ & $3.3\cdot10^{-5}$ \\
+ & System-CPRW, ILU0 $\times$3 vs CPRW & $2.1\cdot10^{-6}$ & $3.3\cdot10^{-5}$ \\
+ & System-CPRW, ILU0 $\times$10 vs CPRW & $2.1\cdot10^{-6}$ & $3.3\cdot10^{-5}$ \\
+ & \emph{CPR vs CPRW} & $1.5\cdot10^{-5}$ & $1.6\cdot10^{-4}$ \\
+ & \emph{System-CPR vs System-CPRW}, UMFPACK & $1.5\cdot10^{-5}$ & $1.6\cdot10^{-4}$ \\
+\midrule
+msw1 & System-CPR, UMFPACK vs CPR & $1.3\cdot10^{-5}$ & $2.3\cdot10^{-5}$ \\
+ & System-CPR, ILU0 $\times$3 vs CPR & $1.3\cdot10^{-5}$ & $2.3\cdot10^{-5}$ \\
+ & System-CPR, ILU0 $\times$10 vs CPR & $1.3\cdot10^{-5}$ & $2.3\cdot10^{-5}$ \\
+ & System-CPRW, UMFPACK vs CPRW & $1.1\cdot10^{-5}$ & $1.2\cdot10^{-5}$ \\
+ & System-CPRW, ILU0 $\times$3 vs CPRW & $1.1\cdot10^{-5}$ & $1.2\cdot10^{-5}$ \\
+ & System-CPRW, ILU0 $\times$10 vs CPRW & $1.1\cdot10^{-5}$ & $1.2\cdot10^{-5}$ \\
+ & \emph{CPR vs CPRW} & $1.1\cdot10^{-5}$ & $7.4\cdot10^{-5}$ \\
+ & \emph{System-CPR vs System-CPRW}, UMFPACK & $1.3\cdot10^{-5}$ & $8.2\cdot10^{-5}$ \\
+\midrule
+ml8s1 & System-CPR, UMFPACK vs CPR & $7.4\cdot10^{-6}$ & $5.3\cdot10^{-5}$ \\
+ & System-CPR, ILU0 $\times$3 vs CPR & $7.4\cdot10^{-6}$ & $5.2\cdot10^{-5}$ \\
+ & System-CPR, ILU0 $\times$10 vs CPR & $7.4\cdot10^{-6}$ & $5.3\cdot10^{-5}$ \\
+ & System-CPRW, UMFPACK vs CPRW & $7.4\cdot10^{-6}$ & $1.1\cdot10^{-5}$ \\
+ & System-CPRW, ILU0 $\times$3 vs CPRW & $1.0\cdot10^{-5}$ & $2.1\cdot10^{-5}$ \\
+ & System-CPRW, ILU0 $\times$10 vs CPRW & $6.7\cdot10^{-6}$ & $1.1\cdot10^{-5}$ \\
+ & \emph{CPR vs CPRW} & $6.7\cdot10^{-6}$ & $1.1\cdot10^{-4}$ \\
+ & \emph{System-CPR vs System-CPRW}, UMFPACK & $1.5\cdot10^{-5}$ & $7.1\cdot10^{-5}$ \\
+\midrule
+x20 & System-CPR, UMFPACK vs CPR & $6.2\cdot10^{-6}$ & $1.1\cdot10^{-5}$ \\
+ & System-CPR, ILU0 $\times$3 vs CPR & $6.2\cdot10^{-6}$ & $1.1\cdot10^{-5}$ \\
+ & System-CPR, ILU0 $\times$10 vs CPR & $6.2\cdot10^{-6}$ & $1.1\cdot10^{-5}$ \\
+ & System-CPRW, UMFPACK vs CPRW & $3.1\cdot10^{-6}$ & $1.0\cdot10^{-5}$ \\
+ & System-CPRW, ILU0 $\times$3 vs CPRW & $3.1\cdot10^{-6}$ & $1.0\cdot10^{-5}$ \\
+ & System-CPRW, ILU0 $\times$10 vs CPRW & $3.1\cdot10^{-6}$ & $1.0\cdot10^{-5}$ \\
+ & \emph{CPR vs CPRW} & $6.2\cdot10^{-6}$ & $1.1\cdot10^{-5}$ \\
+ & \emph{System-CPR vs System-CPRW}, UMFPACK & $3.1\cdot10^{-6}$ & $1.0\cdot10^{-5}$ \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -937,7 +994,7 @@ report steps.}\label{tab:campaign2}
 \toprule
 Deck & Steps & Newton & Linear & Sim. (s) & SysCPR vs CPR & SysCPRW vs CPRW \\
 \midrule
-norne & 353 & 2263--2295 & 10338--14974 & 596--808 & 4.3e-6 (6.6e-5) & 2.2e-6 (3.4e-5) \\
+norne & 353 & 2263--2295 & 10338--14974 & 596--808 & 4.3e-6 (6.6e-5) & 2.1e-6 (3.3e-5) \\
 msw1 & 81 & 644--703 & 3474--4087 & 37--61 & 1.3e-5 (2.3e-5) & 1.1e-5 (1.2e-5) \\
 ml8s1 & 87 & 898--909 & 6435--7026 & 67--95 & 7.4e-6 (5.3e-5) & 1.0e-5 (2.1e-5) \\
 x20 & 34 & 365--389 & 3543--3783 & 629--995 & 6.2e-6 (1.1e-5) & 3.1e-6 (1.0e-5) \\
