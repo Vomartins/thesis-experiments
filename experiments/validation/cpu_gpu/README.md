@@ -101,6 +101,19 @@ the final lists (round 3) measured at most 6.9e-6% for the cumulatives at the
 last report step (4.2e-5% over all report steps, msw1 well A1H) and 1.2e-5%
 for the pressures.
 
+**Observed on dev/system-cpr@209cc6edc (run 20261223_162625, main@2888c63).**
+Pass. Every run took its deck's committed steps (362 norne, 77 msw1, 87 ml8s1,
+34 x20) without a failed step. Largest difference, GPU vs CPU: cumulatives
+(field and wells) at the last report step and over all report steps, and
+`FPR` over all report steps:
+- norne: 8.6e-6%, 1.8e-5%, 1.2e-5%;
+- msw1: 6.9e-6%, 4.2e-5% (well A1H), 5.9e-6%;
+- ml8s1: 6.7e-6%, 1.1e-5%, 0;
+- x20: 6.2e-6%, 1.1e-5%, 0.
+
+Linear iterations differ by 0.2-1.1% on msw1, ml8s1 and norne, and by 7% on
+x20 (2316 CPU, 2158 GPU): the Hypre hierarchies differ, the solution does not.
+
 **Previous versions.**
 - Until 23 Dec 2026: dilu smoother, ilu0 coarse solve (no AMG on both
   backends), UMFPACK, with and without stage0 and perwell; adaptive time
