@@ -1,0 +1,146 @@
+OPM Flow defaults: linear solver and Newton tolerances
+=====================================================
+
+What flow_blackoil uses when no solver or tolerance option is given.
+Taken from opm-simulators dev/system-cpr@209cc6edc (23 Dec 2026):
+  flow_blackoil SPE1CASE1.DATA --threads-per-process=1 --enable-ecl-output=false
+The JSON below is printed in the PRT file ("Property tree for linear solvers",
+--linear-solver-print-json-definition=true is the default), and the PRT file
+lists every parameter with the value used. The descriptions are from
+flow_blackoil --help. To regenerate, run the same command and read the PRT file.
+
+
+1. Linear solver
+----------------
+
+--linear-solver=cprw (the default), with these exceptions:
+  - the deck has the CPR keyword (RUNSPEC) and --linear-solver is not
+    given: cpr;
+  - --linear-solver-accelerator=gpu and --linear-solver is not given:
+    cpr_trueimpes (no well operator on the GPU).
+
+For cpr and cprw, OPM uses its own outer tolerance and iteration limit,
+0.005 and 20, unless --linear-solver-reduction or --linear-solver-max-iter
+is given. The generic defaults of those options (0.01 and 200) apply to the
+other solvers. The CPU default smoother paroverilu0 is ILU(0).
+
+Related options (defaults):
+  --linear-solver-accelerator=cpu
+  --matrix-add-well-contributions=false   the wells are not added to the
+                                          Jacobian; CPRW applies their Schur
+                                          complement as an operator
+  --linear-solver-restart=40              GMRES restart (BiCGStab is the default)
+  --cpr-reuse-setup=4 --cpr-reuse-interval=30
+                                          the preconditioner, with its AMG
+                                          hierarchy, is recreated every 30
+                                          linear solves and updated in between
+  --relaxed-linear-solver-reduction=0.01
+
+Default JSON (cprw):
+{
+    "maxiter": "20",
+    "tol": "0.0050000000000000001",
+    "verbosity": "0",
+    "solver": "bicgstab",
+    "preconditioner": {
+        "type": "cprw",
+        "use_well_weights": "false",
+        "add_wells": "true",
+        "well_coarse_diagonal": "row_sum",
+        "weight_type": "trueimpes",
+        "pre_smooth": "0",
+        "post_smooth": "1",
+        "finesmoother": {
+            "type": "paroverilu0",
+            "relaxation": "1"
+        },
+        "verbosity": "0",
+        "coarsesolver": {
+            "maxiter": "1",
+            "tol": "0.10000000000000001",
+            "solver": "loopsolver",
+            "verbosity": "0",
+            "preconditioner": {
+                "type": "amg",
+                "alpha": "0.33333333333300003",
+                "relaxation": "1",
+                "iterations": "1",
+                "coarsenTarget": "1200",
+                "pre_smooth": "1",
+                "post_smooth": "1",
+                "beta": "0",
+                "smoother": "ilu0",
+                "verbosity": "0",
+                "maxlevel": "15",
+                "skip_isolated": "0",
+                "accumulate": "1",
+                "prolongationdamping": "1",
+                "maxdistance": "2",
+                "maxconnectivity": "15",
+                "maxaggsize": "6",
+                "minaggsize": "4"
+            }
+        }
+    }
+}
+
+
+2. Newton tolerances
+--------------------
+
+Reservoir equations: a Newton iteration has converged when both CNV and MB
+are within tolerance.
+  --tolerance-cnv=0.01             local convergence tolerance (maximum of the
+                                   local saturation errors)
+  --tolerance-cnv-relaxed=1        relaxed CNV tolerance, for the iterations
+                                   after those with the strict tolerance
+  --relaxed-max-pv-fraction=0.03   fraction of the pore volume where CNV may
+                                   be violated during the strict iterations
+  --min-strict-cnv-iter=-1         Newton iterations before the relaxed CNV
+                                   tolerance can be used
+  --tolerance-mb=1e-7              mass balance error relative to the total
+                                   mass present
+  --tolerance-mb-relaxed=1e-6      relaxed MB tolerance
+  --min-strict-mb-iter=-1          Newton iterations before the relaxed MB
+                                   tolerance can be used; -1: the relaxed
+                                   tolerance is used when the maximum number of
+                                   Newton iterations is reached
+  --max-residual-allowed=1e7       absolute maximum residual before the time
+                                   step is cut
+
+Well equations:
+  --tolerance-wells=1e-4           well convergence tolerance
+  --tolerance-well-control=1e-7    tolerance of the well control equations
+  --tolerance-pressure-ms-wells=1000
+                                   pressure equations of multisegment wells
+                                   (Pa, = 0.01 bar)
+  --relaxed-well-flow-tol=1e-3     relaxed tolerance of the well flow residual
+  --relaxed-pressure-tol-msw=10000 relaxed tolerance of the MSW pressure (Pa)
+  --strict-outer-iter-wells=6      Newton iterations in which the wells are
+                                   checked with the strict tolerance
+  --strict-inner-iter-wells=40     inner well iterations with the strict
+                                   tolerance
+  --max-inner-iter-wells=50        inner iterations, standard wells
+  --max-inner-iter-ms-wells=100    inner iterations, multisegment wells
+  --maximum-number-of-well-switches=3
+                                   times a well can switch to the same control
+                                   in a time step; then its control is frozen
+
+Newton iterations and update limits:
+  --newton-max-iterations=20       per time step; the step is cut when it fails
+  --newton-min-iterations=2
+  --newton-relaxation-type=dampen  --newton-max-relax=0.5
+  --use-update-stabilization=true  detect and correct oscillation or stagnation
+  --ds-max=0.2                     maximum saturation change per iteration
+  --dp-max-rel=0.3                 maximum relative pressure change
+  --dbhp-max-rel=1                 maximum relative bottom-hole pressure change
+  --dwell-fraction-max=0.2         maximum change of a well's volume fraction
+
+(The PRT file also lists NewtonTolerance=0.01 and NewtonTargetIterations=10.
+They belong to the generic opm-models Newton method, and flow hides them
+(FlowUtils.cpp): the black-oil Newton uses the tolerances above, and the time
+step control targets --time-step-control-target-newton-iterations=8.)
+
+The pinned-step validations (validation/solution, validation/cpu_gpu) use
+Newton tolerances 100x tighter than these, nothing relaxed, and
+--maximum-number-of-well-switches=99: see their experiment.conf.
