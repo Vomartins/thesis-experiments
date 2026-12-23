@@ -4,29 +4,39 @@
 Usage:
     python3 compare_summary.py <results/.../<id>> [--ref CONFIG | --pair REF=GLOB...]
                                [--acc cpu|gpu] [--rep K] [--tol PCT] [--same-steps]
+                               [--pressure]
+    python3 compare_summary.py <results/.../<id>> --cpu-gpu [--rep K] [--tol PCT]
+                               [--same-steps] [--pressure]
 
 For every deck of the run directory (made by run.sh), reads
 <deck>/<config>_<acc>_r<K>/*.SMSPEC of every config with opm-common's `summary`
 tool (env SUMMARY, default ../opm-common/build/bin/summary). The reference is the
 cprw config if there is one, else the first config. With --pair (repeatable),
-only the configs matching GLOB are compared, each against REF.
+only the configs matching GLOB are compared, each against REF. With --cpu-gpu,
+the GPU run of each config is compared against its CPU run.
 
 Compared: cumulative oil, water and gas production and water and gas injection
 (F?PT, F?IT, and W?PT:<well>, W?IT:<well>) at every report step. The
 difference of a well is divided by the field cumulative of the same quantity,
-so wells that produce almost nothing do not dominate.
+so wells that produce almost nothing do not dominate; a deck without field
+cumulatives (e.g. SPE1) uses the sum of its wells. With --pressure, also the
+field and block pressures (FPR, BPR:<i,j,k>), each difference divided by the
+reference pressure; a deck without wells (e.g. SPE1CASE2_NOWELLS) has only
+these.
 
-Pass: every difference at the last report step is within --tol percent
-(default 0.1). The largest difference over all report steps is printed as
-well; it shows a drift that cancels by the end. With --same-steps, each config
-must also have taken exactly the accepted time steps of the reference (from the
-INFOSTEP files, flow option --output-extra-convergence-info=steps): different
-time steps give different discrete solutions, so the comparison would no longer
-isolate the linear solver.
+Pass: every cumulative difference at the last report step is within --tol
+percent (default 0.1). The largest difference over all report steps is printed
+as well; it shows a drift that cancels by the end. A pressure is a state, not a
+sum, so a pressure difference must be within --tol at every report step. With
+--same-steps, each config must also have taken exactly the accepted time steps
+of the reference (from the INFOSTEP files, flow option
+--output-extra-convergence-info=steps): different time steps give different
+discrete solutions, so the comparison would no longer isolate the linear
+solver.
 
-Plots in <deck>/compare_<acc>/ (with --pair, <deck>/compare_<acc>_<REF>/): field
-rates over all timesteps, and the field cumulative differences over the report
-steps.
+Plots in <deck>/compare_<acc>/ (with --pair, <deck>/compare_<acc>_<REF>/; with
+--cpu-gpu, <deck>/compare_cpu_gpu_<config>/): field rates over all timesteps,
+and the field cumulative differences over the report steps.
 """
 
 import argparse
@@ -83,7 +93,7 @@ def step_differences(runs, ref):
     return out
 
 
-def compare_deck(deck_dir, runs, ref, tol, out_dir, same_steps=False):
+def compare_deck(deck_dir, runs, ref, tol, out_dir, same_steps=False, pressure=False):
     """Print the tables, write the plots, return (failures, stats).
 
     stats[config] = {"vectors": {key: (final%, max%)} for the field
@@ -94,12 +104,25 @@ def compare_deck(deck_dir, runs, ref, tol, out_dir, same_steps=False):
     wells = sorted({v.split(":", 1)[1] for v in available if v.startswith("WOPT:")})
     keys = ["TIME"] + [f"F{q}" for q in CUMULATIVES if f"F{q}" in available]
     keys += [f"W{q}:{w}" for q in CUMULATIVES for w in wells if f"W{q}:{w}" in available]
-    cum = {c: summary(p, keys, report_only=True) for c, p in cases.items()}
+    pkeys = []
+    if pressure:
+        pkeys = [k for k in ["FPR"] if k in available]
+        pkeys += sorted(v for v in available if v.startswith("BPR:"))
+    cum = {c: summary(p, keys + pkeys, report_only=True) for c, p in cases.items()}
 
     n = len(cum[ref]["TIME"])
     for c in cum:
         if len(cum[c]["TIME"]) != n or not np.allclose(cum[c]["TIME"], cum[ref]["TIME"]):
             return [f"{deck_dir.name} {c}: report steps differ from {ref}"], {}
+
+    # The divisor of each quantity: the reference's field cumulative, or the sum
+    # of its wells if the deck writes no field cumulative.
+    field = {}
+    for q in CUMULATIVES:
+        if f"F{q}" in cum[ref]:
+            field[q] = cum[ref][f"F{q}"]
+        elif any(k.startswith(f"W{q}:") for k in keys):
+            field[q] = sum(cum[ref][k] for k in keys if k.startswith(f"W{q}:"))
 
     failures = []
     stats = {}
@@ -116,11 +139,11 @@ def compare_deck(deck_dir, runs, ref, tol, out_dir, same_steps=False):
             continue
         stats[c] = {"vectors": {}, "wells": None}
         for k in keys[1:]:
-            field = cum[ref]["F" + k[1:4]]
-            if field[-1] == 0.0:
+            total = field[k[1:4]]
+            if total[-1] == 0.0:
                 continue
             with np.errstate(divide="ignore", invalid="ignore"):
-                d = np.where(field > 0, 100.0 * np.abs(cum[c][k] - cum[ref][k]) / field, 0.0)
+                d = np.where(total > 0, 100.0 * np.abs(cum[c][k] - cum[ref][k]) / total, 0.0)
             final, worst = d[-1], d.max()
             if k.startswith("F"):
                 stats[c]["vectors"][k] = (float(final), float(worst))
@@ -130,11 +153,19 @@ def compare_deck(deck_dir, runs, ref, tol, out_dir, same_steps=False):
             if k.startswith("F") or bad:
                 print(f"{c:<44} {k:<14} {cum[ref][k][-1]:>13.6e} {final:>11.4f} {worst:>9.4f}"
                       + ("  FAIL" if bad else ""))
-        well_final = [100.0 * abs(cum[c][k][-1] - cum[ref][k][-1]) / cum[ref]["F" + k[1:4]][-1]
-                      for k in keys[1:] if k.startswith("W") and cum[ref]["F" + k[1:4]][-1] > 0]
+        well_final = [100.0 * abs(cum[c][k][-1] - cum[ref][k][-1]) / field[k[1:4]][-1]
+                      for k in keys[1:] if k.startswith("W") and field[k[1:4]][-1] > 0]
         if well_final:
             stats[c]["wells"] = max(well_final)
             print(f"{c:<44} {'wells (max)':<14} {'':>13} {max(well_final):>11.4f}")
+        for k in pkeys:
+            d = 100.0 * np.abs(cum[c][k] - cum[ref][k]) / np.abs(cum[ref][k])
+            final, worst = d[-1], d.max()
+            bad = worst > tol
+            if bad:
+                failures.append(f"{deck_dir.name} {c} {k}: {worst:.4f}% > {tol}%")
+            print(f"{c:<44} {k:<14} {cum[ref][k][-1]:>13.6e} {final:>11.4f} {worst:>9.4f}"
+                  + ("  FAIL" if bad else ""))
 
     plot(deck_dir, cases, cum, ref, out_dir)
     return failures, stats
@@ -143,21 +174,27 @@ def compare_deck(deck_dir, runs, ref, tol, out_dir, same_steps=False):
 def plot(deck_dir, cases, cum, ref, out_dir):
     out_dir.mkdir(exist_ok=True)
     rate_keys = [k for k in RATES if k in set.intersection(*(vectors(p) for p in cases.values()))]
-    rates = {c: summary(p, ["TIME"] + rate_keys, report_only=False) for c, p in cases.items()}
-    fig, axes = plt.subplots(len(rate_keys), 1, figsize=(10, 2.6 * len(rate_keys)), sharex=True,
-                             squeeze=False)
-    for ax, k in zip(axes[:, 0], rate_keys):
-        for c, r in rates.items():
-            ax.plot(r["TIME"], r[k], lw=1.6 if c == ref else 0.9, label=c)
-        ax.set_ylabel(k)
-    axes[0, 0].legend(fontsize=7)
-    axes[-1, 0].set_xlabel("days")
-    fig.suptitle(f"{deck_dir.name}: field rates")
-    fig.tight_layout()
-    fig.savefig(out_dir / "field_rates.png", dpi=120)
-    plt.close(fig)
+    cum_keys = [k for k in cum[ref] if k[1:] in CUMULATIVES]
+    if not rate_keys and not cum_keys:
+        return
+    if rate_keys:
+        rates = {c: summary(p, ["TIME"] + rate_keys, report_only=False) for c, p in cases.items()}
+        fig, axes = plt.subplots(len(rate_keys), 1, figsize=(10, 2.6 * len(rate_keys)),
+                                 sharex=True, squeeze=False)
+        for ax, k in zip(axes[:, 0], rate_keys):
+            for c, r in rates.items():
+                ax.plot(r["TIME"], r[k], lw=1.6 if c == ref else 0.9, label=c)
+            ax.set_ylabel(k)
+        axes[0, 0].legend(fontsize=7)
+        axes[-1, 0].set_xlabel("days")
+        fig.suptitle(f"{deck_dir.name}: field rates")
+        fig.tight_layout()
+        fig.savefig(out_dir / "field_rates.png", dpi=120)
+        plt.close(fig)
+    if not cum_keys:
+        print(f"plots in {out_dir}")
+        return
 
-    cum_keys = [k for k in cum[ref] if k.startswith("F")]
     fig, ax = plt.subplots(figsize=(10, 4))
     for c in cum:
         if c == ref:
@@ -190,9 +227,15 @@ def main():
     ap.add_argument("--tol", type=float, default=0.1, help="percent (default 0.1)")
     ap.add_argument("--same-steps", action="store_true",
                     help="fail if a config's accepted time steps differ from the reference's")
+    ap.add_argument("--pressure", action="store_true",
+                    help="also compare FPR and BPR:<i,j,k>, at every report step")
+    ap.add_argument("--cpu-gpu", action="store_true",
+                    help="compare the GPU run of each config with its CPU run")
     args = ap.parse_args()
     if args.ref and args.pair:
         ap.error("--ref and --pair are exclusive")
+    if args.cpu_gpu and (args.ref or args.pair):
+        ap.error("--cpu-gpu excludes --ref and --pair")
     pairs = {}   # REF -> GLOBs; one comparison (and plot directory) per REF
     for p in args.pair:
         ref, sep, pattern = p.partition("=")
@@ -202,6 +245,18 @@ def main():
 
     failures = []
     for deck_dir in sorted(d for d in args.run_dir.iterdir() if d.is_dir()):
+        if args.cpu_gpu:
+            suffix = f"_cpu_r{args.rep}"
+            for r in sorted(deck_dir.glob(f"*{suffix}")):
+                c = r.name[: -len(suffix)]
+                g = deck_dir / f"{c}_gpu_r{args.rep}"
+                if not any(r.glob("*.SMSPEC")) or not any(g.glob("*.SMSPEC")):
+                    failures.append(f"{deck_dir.name} {c}: no summary file of the CPU or GPU run")
+                    continue
+                failures += compare_deck(deck_dir, {f"{c}_cpu": r, f"{c}_gpu": g}, f"{c}_cpu",
+                                         args.tol, deck_dir / f"compare_cpu_gpu_{c}",
+                                         args.same_steps, args.pressure)[0]
+            continue
         suffix = f"_{args.acc}_r{args.rep}"
         runs = {r.name[: -len(suffix)]: r for r in sorted(deck_dir.glob(f"*{suffix}"))
                 if any(r.glob("*.SMSPEC"))}
@@ -217,19 +272,20 @@ def main():
                 if len(sub) > 1:
                     failures += compare_deck(deck_dir, sub, ref, args.tol,
                                              deck_dir / f"compare_{args.acc}_{ref}",
-                                             args.same_steps)[0]
+                                             args.same_steps, args.pressure)[0]
             continue
         ref = args.ref or next((c for c in runs if c.startswith("cprw")), next(iter(runs)))
         if ref not in runs:
             sys.exit(f"{deck_dir.name}: reference config {ref} not found")
         failures += compare_deck(deck_dir, runs, ref, args.tol, deck_dir / f"compare_{args.acc}",
-                                 args.same_steps)[0]
+                                 args.same_steps, args.pressure)[0]
 
     print()
     for f in failures:
         print(f"MISMATCH: {f}")
     if not failures:
-        print(f"compare summary: all cumulatives within {args.tol}% of the reference"
+        print(f"compare summary: all cumulatives{' and pressures' if args.pressure else ''}"
+              f" within {args.tol}% of the reference"
               + (", on the same time steps" if args.same_steps else ""))
     sys.exit(1 if failures else 0)
 

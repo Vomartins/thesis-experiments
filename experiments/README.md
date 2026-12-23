@@ -27,9 +27,9 @@ was produced through it.
 ## Validation before benchmark
 
 `validation/` establishes that the code computes the right thing:
-- `cpu_gpu`: the GPU backend equals the CPU backend;
-- `cpu_gpu_hypre`: Hypre on the GPU stays close to Hypre on the CPU
-  (consistency within 10%, not equality);
+- `cpu_gpu`: the GPU backend computes the same solution as the CPU backend
+  (cumulatives and pressures within 0.001%, on the same pinned time steps
+  with tight Newton tolerances, Hypre coarse solve on each backend);
 - `well_solve`: all exact well solves agree (on each backend);
 - `solution`: the full-space formulation does not change the physics compared
   with its Schur-reduced counterpart, System-CPR against CPR and System-CPRW

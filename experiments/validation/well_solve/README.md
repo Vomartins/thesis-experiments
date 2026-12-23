@@ -16,7 +16,7 @@ Hypre is the coarse solve of the benchmarks. The comparison is always within one
 backend. Hypre is deterministic on the CPU. On the GPU its setup is not:
 GMRES repeats vary by 0.9-3% in linear iterations (benchmark/outer_solver,
 Dec 2026), which is inside the 5% tolerance. So its host vs device differences (see
-validation/cpu_gpu_hypre) do not matter here. Until Dec 2026 this experiment
+validation/cpu_gpu) do not matter here. Until Dec 2026 this experiment
 used the ilu0 coarse solve, which is about 3x slower on Norne.
 **Varied.** Well solver; merged/per-well; accelerator.
 **Not run.** cr on the CPU (GPU only). On the GPU, per-well with a device well

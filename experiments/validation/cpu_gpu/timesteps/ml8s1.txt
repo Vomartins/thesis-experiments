@@ -1,0 +1,97 @@
+-- copied from validation/solution/timesteps/ml8s1.txt (made for that experiment's configs, same Newton settings)
+-- accepted time steps (end times, days since the start), union of:
+--   results/validation/solution_convergence/20261218/fixedu_tight_sw99/ml8s1/cpr_paroverilu0_amg_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixedu_tight_sw99/ml8s1/cprw_paroverilu0_amg_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixedu_tight_sw99/ml8s1/syscpr_paroverilu0_amg_loopilu0m10_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixedu_tight_sw99/ml8s1/syscpr_paroverilu0_amg_loopilu0m10_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixedu_tight_sw99/ml8s1/syscpr_paroverilu0_amg_loopilu0m3_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixedu_tight_sw99/ml8s1/syscpr_paroverilu0_amg_loopilu0m3_gmres40_cpu_r1
+--   results/validation/solution_convergence/20261218/fixedu_tight_sw99/ml8s1/syscpr_paroverilu0_amg_umfpack_gmres40_addwells_autodiag_ident_cpu_r1
+--   results/validation/solution_convergence/20261218/fixedu_tight_sw99/ml8s1/syscpr_paroverilu0_amg_umfpack_gmres40_cpu_r1
+1
+3.6
+8.28
+18.576
+23.724
+31
+36.8208
+40.7013333333
+43.80576
+44.8302208
+46.8791424
+46.9101866667
+47.0033194667
+47.2827178667
+48.1209130667
+50.6354986667
+53.7399253333
+56.8699626667
+58.7961394872
+60
+61.1918219077
+63.5754657231
+63.6115815385
+63.7199289847
+64.0449713231
+64.3450104047
+65.2451276494
+65.8118681373
+67.5120896009
+68.4522120559
+70.3724621785
+71.6526289269
+74.4689957733
+76.346573671
+78.9751827277
+79.8426237164
+81.4040174961
+82.5395766086
+85.9462539461
+88.4731269731
+91
+96.5591206592
+99.980117988
+104.769514248
+108.252711528
+113.129187721
+121
+126.724227112
+129.995214033
+138.499780029
+145.249890014
+148.624945007
+152
+162.125164978
+171.125311626
+177.125409391
+182
+186.874590609
+201.498362436
+213
+228.5
+244
+259.5
+266.75
+274
+287.05
+297.49
+305
+321.522
+335
+348.478
+366
+397
+411
+425
+436.2
+446.155555556
+456
+486
+517
+547
+578
+609
+639
+670
+700
+731
