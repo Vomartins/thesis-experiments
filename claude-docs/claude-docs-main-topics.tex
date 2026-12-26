@@ -2,7 +2,8 @@
 % Consolidated summary of the documents in claude-docs/ (April--December
 % 2026): OPM Flow background, the system_cpr preconditioner, its CPU and
 % GPU implementations, Hypre on the AMD W7900, well scaling, the November
-% and December 2026 benchmarks and the System-CPRW paper runs.  Where an
+% and December 2026 benchmarks, the validations on pinned time steps, the
+% experiment folders and the System-CPRW paper runs.  Where an
 % older document disagrees with a newer one, the newer (code-checked)
 % version is used and the difference noted.
 % Part of the opm-syssolver research extension.
@@ -85,7 +86,7 @@
 \title{The \texttt{system\_cpr} Preconditioner in OPM Flow:\\
        Main Topics from the \texttt{claude-docs} Collection}
 \author{OPM System Solver --- \texttt{opm-syssolver}}
-\date{17 December 2026}
+\date{26 December 2026}
 % -------------------------------------------------------------------
 
 \begin{document}
@@ -107,12 +108,22 @@ This document collects the main results of the technical notes in
         device well solve by block cyclic reduction;
   \item the Hypre BoomerAMG bugs on the AMD Radeon PRO W7900 and their
         fixes, and the scaling of the well equations;
-  \item the November 2026 benchmarks against OPM's default solver CPRW,
-        and the December 2026 validations, benchmarks and runs for the
-        System-CPRW paper.
+  \item how the experiments are organized: ongoing work in
+        \code{experiments/lab}, finished thesis experiments in
+        \code{experiments/thesis};
+  \item the validations on pinned time steps (25--26 December 2026), which
+        show that neither the full-space formulation nor the GPU backend
+        changes the simulated solution;
+  \item the November and December 2026 benchmarks against OPM's default
+        solver CPRW, and the runs for the System-CPRW paper.
 \end{itemize}
+The central theoretical result is in Section~\ref{sec:equivalence}: with an
+exact well solve, System-CPR and CPR are the same preconditioned iteration in
+exact arithmetic.  It explains why the two need the same number of iterations
+and why a leading well solve does not help.
+
 Where an older note disagrees with a newer one, this document follows the
-newer note, which was checked against the code, and says so.
+newer note and says so.
 Section~\ref{sec:sources} lists the source notes and which of them are
 superseded.
 \end{abstract}
@@ -158,9 +169,9 @@ problem:
         corner-point \code{CpGrid});
   \item two-point flux approximation (TPFA),
         $q_{\alpha,ij} = T_{ij}\,\lambda_{\alpha,\mathrm{up}}\,
-        (p_{\alpha,i}-p_{\alpha,j}-\bar\rho_\alpha g(z_i-z_j))$, with the
-        transmissibility $T_{ij}$ the harmonic mean of the two
-        half-transmissibilities, and upstream mobilities;
+        (p_{\alpha,i}-p_{\alpha,j}-\bar\rho_\alpha g(z_i-z_j))$, with $z$ the
+        depth, upstream mobilities, and the two half-transmissibilities in
+        series, $T_{ij} = (1/T_i + 1/T_j)^{-1}$ (half their harmonic mean);
   \item NNCs, faults and \code{MULT*} keywords enter only through $T_{ij}$;
   \item fully implicit backward Euler in time, solved with Newton's
         method;
@@ -185,11 +196,15 @@ transmissibilities once by looping over the intersections, and
 
 In each time step Newton's method drives the residual
 $R_{c,i} = V_{p,i}(A_{c,i}^{n+1}-A_{c,i}^n)/\Delta t
-+ \sum_j F_{c,ij}^{n+1} - Q_{c,i}^{n+1}$ to zero:
++ \sum_j F_{c,ij}^{n+1} - Q_{c,i}^{n+1}$ to zero.  OPM solves for the
+negative update and subtracts it:
 \[
-  J^{(k)}\,\delta x^{(k)} = -R(x^{(k)}), \qquad
-  x^{(k+1)} = x^{(k)} + \omega\,\delta x^{(k)},\quad \omega\in(0,1].
+  J^{(k)}\,x^{(k)} = R(u^{(k)}), \qquad
+  u^{(k+1)} = u^{(k)} - \omega\,x^{(k)},\quad \omega\in(0,1],
 \]
+where $u$ holds the primary variables.  All linear systems below follow this
+sign: their right-hand side is the residual $r$, not $-r$.
+
 $J$ is a block-sparse matrix with $3\times3$ blocks, one block row per
 cell.  Its pattern is the grid connectivity: a 7-point stencil on
 structured grids, plus the NNC entries.  This is the reservoir block $A$
@@ -210,16 +225,29 @@ where $\bar B_c$ is the cell-averaged formation volume factor.  Both are
 dimensionless, roughly errors in saturation.  CNV catches large local
 errors that cancel in the MB sum; MB checks that total mass is conserved.
 The defaults are \code{--tolerance-cnv=1e-2} and \code{--tolerance-mb=1e-7}.
-Relaxed values ($1.0$ and $10^{-6}$) apply on the final Newton iteration,
-when the cells that violate CNV hold only a small fraction of the pore
-volume, or when the solution-update tolerances are met
-(\code{NonlinearSystemBlackOilReservoir\_impl.hpp}).  The linear solver,
-in contrast, stops on a relative reduction of its residual.
+They can be relaxed (\code{NonlinearSystemBlackOilReservoir\_impl.hpp}):
+\begin{itemize}[nosep]
+  \item MB to $10^{-6}$, on the last allowed Newton iteration;
+  \item CNV to $1.0$, on the last allowed iteration or when the cells that
+        violate it hold less than 3\,\% of the pore volume;
+  \item CNV without a limit, when the solution-update tolerances are met.
+\end{itemize}
+The linear solver, in contrast, stops on a relative reduction of its
+residual.
+
+Two consequences matter for the validations (Section~\ref{sec:validation}).
+The accepted state depends on the linear solver only through where Newton
+stops inside these tolerances: the residual $R$ is computed by the same code
+whatever solver produced the update.  And a converged state is accurate only
+up to the tolerances, so two solvers agree more closely when the tolerances
+are tighter.
 
 \subsection{Wells and the coupled system}
 
 Perforation $p$ of a well connects to cell $i_p$ through the Peaceman model
-$q_{\alpha,p} = \mathrm{WI}_p\,\lambda_{\alpha,i_p}(p_{\alpha,i_p} - p_{w,p})$.
+$q_{\alpha,p} = \mathrm{WI}_p\,\lambda_{\alpha,i_p}(p_{\alpha,i_p} - p_{w,p})$,
+positive for flow into the well, so it enters $Q_c$ of cell $i_p$ with a minus
+sign; $p_{w,p}$ is the wellbore pressure at the perforation.
 A well block has four unknowns (total rate, two fractions and a
 pressure-like variable: the bottom-hole pressure for a standard well, the
 segment pressure for a segment of a multisegment well) and four equations
@@ -240,7 +268,8 @@ where
   \item $B$ has well rows and reservoir columns ($4\times3$ blocks);
   \item $D$ couples well to well ($4\times4$ blocks).
 \end{itemize}
-$D$ is block diagonal by well, since no well couples directly to another.
+$D$ is block diagonal by well: the Jacobian has no direct coupling between
+wells (group controls act through each well's control equation).
 A standard well has a single $4\times4$ block; a multisegment well has an
 $n_{\text{seg}}\times n_{\text{seg}}$ block matrix whose pattern follows the
 segment tree.
@@ -287,8 +316,9 @@ The cost of $D^{-1}$ depends on the well type:
         D matrix'').
         \begin{itemize}[nosep]
           \item With \code{=false} each mat-vec needs one UMFPACK solve per
-                well: $2k+2$ solves per Newton step for $k$ BiCGStab
-                iterations.
+                well.  For $k$ BiCGStab iterations that is $2k+3$ solves per
+                Newton step: two per iteration, and one each for the
+                right-hand side, the initial defect and the recovery.
           \item With \code{=true} assembly needs $4n_{\text{seg}}+2$ solves
                 to build the dense $D^{-1}$.
         \end{itemize}
@@ -335,15 +365,15 @@ report steps runs adaptive substeps, each solved with Newton's method.
   (worst-cell scaled residual) and MB (global material balance) on $r_r$
   (Section~\ref{sec:newton-convergence}), well residuals};
 \node[box, below=7mm of conv, fill=blue!5] (lin) {(5) \textbf{Linear
-  solve} $S\,\delta x = -r$ (Section~\ref{sec:krylov}):\\[1pt]
+  solve} $S\,x = r$ (Section~\ref{sec:krylov}):\\[1pt]
   \code{--linear-solver} $\to$ property tree $\to$ \code{FlexibleSolver}
   (outer Krylov solver with preconditioner $M^{-1}$)\\[1pt]
   operator: (a) $A - CD^{-1}B$ applied on the fly, (b) $\hat A$ with the
   wells added, or (c) the full $[A\;C;\,B\;D]$ for \mbox{\code{system\_cpr}}\\[1pt]
   backend: CPU dune-istl, GPU \code{gpuistl}, or legacy \mbox{GpuBridge}};
 \node[box, below=of lin] (rec) {(6) \textbf{Well recovery}
-  $\delta x_w = D^{-1}(r_w - B\,\delta x_r)$ (paths a and b)};
-\node[box, below=of rec] (upd) {(7) \textbf{Update}: damped Newton step,
+  $x_w = D^{-1}(r_w - B\,x_r)$ (all paths)};
+\node[box, below=of rec] (upd) {(7) \textbf{Update} $u \leftarrow u - \omega x$: damped Newton step,
   variable switching, recompute intensive quantities};
 \begin{scope}[on background layer]
   \node[draw, dashed, rounded corners=4pt, fit=(wpre)(upd), inner sep=7pt,
@@ -369,7 +399,8 @@ report steps runs adaptive substeps, each solved with Newton's method.
 \draw[arr] ([yshift=1.5mm]time.east) -- ++(4mm,0) |- (out.west);
 \end{tikzpicture}
 \caption{Workflow of one OPM Flow run, from the input deck to the linear
-  solve.  Paths (a)--(c) are described in Section~\ref{sec:wellcontrib}.}
+  solve.  Paths (a) and (b) are described in
+  Section~\ref{sec:wellcontrib}, path (c) in Section~\ref{sec:algorithm}.}
 \label{fig:workflow}
 \end{figure}
 
@@ -516,7 +547,8 @@ presets in \code{setupPropertyTree.cpp} and the options in
 \subsection{Outer solvers and preconditioning side}
 
 OPM builds its outer solvers from dune-istl in \code{FlexibleSolver\_impl.hpp}.
-Checked in dune-istl 2.9.0:
+Checked in dune-istl 2.9.0 (norms are 2-norms, $M^{-1}$ is one preconditioner
+application):
 
 \begin{center}
 \small
@@ -541,6 +573,16 @@ right-preconditioned.  It is \emph{not} flexible: its $\rho,\alpha,\omega$
 recurrences assume the same linear $M^{-1}$ at every application.  BiCGStab
 thus accepts the same preconditioners as GMRES, but has the
 preconditioning side and the reported residual of FlexGMRES.
+
+\begin{notebox}
+\textbf{The same \code{tol} is a different stopping criterion} for
+\code{gmres} than for the other two, and for the full system than for the
+Schur-reduced one.  \code{gmres} measures $M^{-1}(b-Ax)$, which mixes pressures
+in Pa with saturations (and, on the full system, well rates) and changes with
+the preconditioner.  Iteration counts therefore compare preconditioners
+fairly only within one outer solver, and even then only approximately with
+\code{gmres}.  What a run needs in the end is the simulation time.
+\end{notebox}
 
 A preconditioner is \emph{fixed} if it is the same linear operator at every
 application: ILU0, DILU, a fixed-cycle AMG, a direct solve, or a
@@ -592,9 +634,13 @@ Name & Description & CPU & GPU \\
 
 \subsection{Iteration counting and OPM defaults}
 
-\code{Dune::BiCGSTABSolver} applies the preconditioner twice per reported
-iteration, so \code{maxiter}$=N$ allows $2N$ preconditioner applications,
-against $N$ for GMRES.
+\code{Dune::BiCGSTABSolver} applies the preconditioner twice per iteration, so
+\code{maxiter}$=N$ allows $2N$ applications, against $N$ for GMRES.  It tests
+convergence after each half iteration but stores the count in an integer:
+convergence after $k+\frac12$ iterations is reported as $k$.  A reported count of
+$k$ thus means $2k$ or $2k+1$ applications, and a solve that converges after the
+first application reports \emph{zero} iterations.  Numbers of applications
+derived from BiCGStab counts in this document ($2k$) are lower bounds.
 
 \begin{center}
 \small
@@ -624,15 +670,17 @@ JSON file & overrides all of the above; missing keys fall back to
     pivot inversions.
   \item[DILU] modifies only the diagonal blocks,
     $\tilde D_i = A_{ii} - \sum_{j<i} A_{ij}\tilde D_j^{-1}A_{ji}$, and applies
-    $(\tilde D + L)\tilde D^{-1}(\tilde D + U)$; cheaper and more parallel
-    than ILU0.  Where the elimination updates hit only diagonal blocks, as
-    on a block-tridiagonal matrix, OPM's serial DILU (one thread) equals
-    ILU0.
+    the inverse of $(\tilde D + L)\tilde D^{-1}(\tilde D + U)$, where $L$ and $U$
+    are the strict triangles of $A$.  Its setup is cheaper than ILU0's and
+    it stores only the diagonal; the triangular solves have ILU0's pattern,
+    hence the same parallelism for the same ordering.  Where the elimination
+    updates hit only diagonal blocks, as on a block-tridiagonal matrix,
+    serial DILU equals ILU0, and both are the exact LU.
   \item[CPR] two-level: restrict the residual with weights $w_i$
-    (quasi-IMPES $w_i = A_{ii}^{-T}e_p$, or true-IMPES from PVT data), solve
+    (quasi-IMPES $w_i \propto A_{ii}^{-T}e_p$, or true-IMPES from PVT data), solve
     the scalar pressure system $(A_p)_{ij} = w_i^T A_{ij} e_p$ with AMG,
-    prolong the result into the pressure component, and smooth on the full
-    system.  In OPM it is \code{OwningTwoLevelPreconditioner} with
+    prolong the result into the pressure component, and smooth all three
+    equations.  In OPM it is \code{OwningTwoLevelPreconditioner} with
     \code{PressureTransferPolicy}.  Each application does pre-smoothing,
     restriction, coarse solve, prolongation and post-smoothing
     (\code{TwoLevelMethodCpr::apply}).
@@ -700,7 +748,8 @@ Name & Description \\
 \code{ilu0} & block ILU(0) through cuSPARSE or rocSPARSE
   (\code{GpuSeqILU0}) \\
 \code{opmilu0} & OPM's own level-scheduled ILU(0) kernels
-  (\code{OpmGpuILU0}) \\
+  (\code{OpmGpuILU0}); also registered as \code{paroverilu0} in our stack
+  (Section~\ref{sec:gpusmoother}) \\
 \code{dilu} & DILU with graph colouring (\code{GpuDILU}) \\
 \code{jac} & block Jacobi (\code{GpuJac}) \\
 \code{cpr}, \code{cprt} & CPR with a GPU smoother and a GPU AMG coarse
@@ -763,16 +812,19 @@ Mode & Solver and preconditioners \\
 
 \subsection{Newton versus linear iteration counts}
 
-The total number of linear iterations can be smaller than the number of
-Newton iterations, because a Krylov solve reports zero iterations when its
-initial residual already meets the tolerance.  This happens when Newton is
-damped (relaxation down to 0.5 when it oscillates), when the preconditioner
-is nearly exact, or when the difficulty lies in the well equations.  An
-early run on Norne (BiCGStab, \code{system\_cpr} with DILU and UMFPACK) had
-3549 Newton and 2039 linear iterations.  Such a ratio points at the
-nonlinear solver, not at a loose linear tolerance.  To check, tighten the
-linear tolerance: if the Newton count does not drop, the tolerance is not
-the cause.
+A run can report fewer linear than Newton iterations.  An early run on Norne
+(BiCGStab, \code{system\_cpr} with DILU and UMFPACK) had 3549 Newton and 2039
+linear iterations.  The reason is the counting above: BiCGStab reports zero when the
+first preconditioner application already gives the requested reduction.  It
+is \emph{not} that the initial residual meets the tolerance, as an earlier
+version of this document said: the tolerance is relative to that residual, so
+at least one application is always needed (unless the residual is below
+$10^{-30}$).
+
+Such a ratio means that the linear systems are easy and the work is in the
+nonlinear iteration.  Whether the loose linear tolerance itself costs Newton
+iterations has to be tested: tighten it, and see whether the Newton count
+drops.
 
 % ===================================================================
 \section{The \texttt{system\_cpr} Algorithm}
@@ -795,7 +847,9 @@ complement matrix-free.  \code{system\_cpr} instead runs the Krylov method
 on the full system~\eqref{eq:system}: the operator is a plain product with
 $S$, and the preconditioner decides how to treat the wells.  The well block
 thus gets its own solver, configured freely (direct or iterative), while
-the reservoir keeps a full CPR with AMG.
+the reservoir keeps a full CPR with AMG.  This freedom is the point of the
+formulation: with an \emph{exact} well solve it is equivalent to the classic path
+(Section~\ref{sec:equivalence}).
 
 \paragraph{Right-hand side.}
 With \code{--matrix-add-well-contributions=false} the well model already
@@ -853,24 +907,71 @@ $\rho_w \mathrel{-}= B\delta_r^{(2)}$.
 \paragraph{Stage 3, final well solve.}
 $\delta_w^{(2)} = M_w^{-1}\rho_w$, $v_w \mathrel{+}= \delta_w^{(2)}$.
 
-\subsection{Interpretation}
+\subsection{Equivalence with CPR for an exact well solve}
+\label{sec:equivalence}
 
-The stages compose a reservoir pressure correction and a smoothing step
-with the wells eliminated, multiplicatively, like block Gauss--Seidel.
-Take an exact well solve ($M_w^{-1}=D^{-1}$, UMFPACK):
-\begin{itemize}[nosep]
-  \item After the first well solve, $\rho_w=0$ and
-        $\rho_r = \rho_r^{(1)} - CD^{-1}\rho_w^{(1)}$, which is the residual
-        of the Schur-complement system.
-  \item The smoother is applied to this residual, but with $A$'s
-        factorization, not the Schur complement's.
-  \item The last well solve gives $\delta_w^{(2)} = -D^{-1}B\delta_r^{(2)}$,
-        so $v_w$ is exactly the back-substitution for the reservoir
-        correction.
+Write $\hat S = A - CD^{-1}B$ for the Schur complement, $P$ for the pressure
+stage (without smoothing, \code{post\_smooth=0}) and $M_s^{-1}$ for the reservoir
+smoother, both built from $A$.  Classic CPR on the reduced system applies
+\[
+  M_{\text{CPR}}^{-1}\,g = Pg + M_s^{-1}\bigl(g - \hat S P g\bigr).
+\]
+Take an exact well solve, $M_w^{-1}=D^{-1}$, in System-CPR.
+
+\paragraph{1. Stages 2 and 3 smooth the Schur complement.}
+After the first well solve $\rho_w = 0$ and
+$\rho_r = d_r - CD^{-1}d_w - \hat S\,\delta_r^{(1)}$, the residual of the reduced
+system.  The smoother acts on it (with $A$'s factorization, as in classic CPR
+with \code{--matrix-add-well-contributions=false}).  The last well solve
+gives $v_w = D^{-1}(d_w - Bv_r)$, the exact back-substitution.
+
+\paragraph{2. The well part of every Krylov vector is zero.}
+From the last line, $Bv_r + Dv_w = d_w$: the well rows of $S M^{-1}$ are
+$[\,0\;\;I\,]$, so an application followed by a product with $S$ returns the
+well part it was given.  The right-hand side has a zero well part (see
+above), and the initial guess is zero.  By induction every vector the
+preconditioner sees has $d_w = 0$, for left and for right preconditioning.
+
+\paragraph{3. Hence System-CPR is CPR.}
+With $d_w=0$ the pressure stage sees the same residual as in CPR, and
+\[
+  v_r = M_{\text{CPR}}^{-1} d_r, \qquad v_w = -D^{-1}B\,v_r .
+\]
+Both methods build the same Krylov space for $x_r$.  With a right-preconditioned
+outer solver (\code{bicgstab}, \code{flexgmres}) the residual norms are equal too,
+so the iterates are identical.  With \code{gmres} the monitored norm also
+contains $v_w$, so the stopping point can differ slightly.  The same argument
+holds for System-CPRW and CPRW, provided the coarse systems are equal
+(Section~\ref{sec:cprw}).
+
+\paragraph{What this predicts, and what is measured.}
+\begin{itemize}
+  \item \emph{Equal iteration counts for equal components.}  Paper runs
+        (BiCGStab(20), Dune AMG, block ILU0, UMFPACK, \code{post\_smooth=0}): on x20
+        CPR and System-CPR both take 291 Newton and 801 linear iterations; on SPE9
+        233 and 847 against 233 and 846.  With GMRES(40) on pinned steps
+        System-CPR differs from CPR by $-1.4$ to $+2.1$\,\%
+        (Section~\ref{sec:solution}).
+  \item \emph{The formulation alone saves no iterations.}  Where System-CPR
+        needs fewer than CPR or CPRW in the benchmarks, the cause is another
+        component: Hypre instead of Dune AMG, or a second smoothing step
+        (\code{post\_smooth=1}).
+  \item \emph{Stage~0 does nothing} with an exact well solve, because
+        $D^{-1}d_w=0$ (Section~\ref{sec:stage0}).
 \end{itemize}
-Stages~2 and~3 are therefore one smoothing step on the Schur complement,
-with the wells eliminated exactly.  The pressure stage sees only $A$;
-\code{system\_cprw} adds the wells to it (Section~\ref{sec:cprw}).
+The argument is for exact arithmetic.  In floating point $d_w$ is at rounding
+level, and over a run a rounding difference can change a Newton iteration and,
+with adaptive steps, the time steps: on Norne, ml8s1 and ml8s2 the counts of
+the paper runs differ by 2--5\,\%.  A test with random matrices confirms the
+algebra: $\lVert d_w\rVert\approx10^{-15}$ and CPR's iteration count with an
+exact well solve, $\lVert d_w\rVert$ of order 1 with an inexact one.
+
+\paragraph{Inexact well solves.}
+If $M_w^{-1}\ne D^{-1}$, the last well solve leaves $(I - DM_w^{-1})\rho_w$ in
+the well rows.  It becomes the next vector's $d_w$, which the pressure stage
+ignores.  Here the equivalence ends, and the quality of the well solve,
+stage~0 and the outer solver all matter
+(Sections~\ref{sec:paperinexact} and~\ref{sec:paperkrylov}).
 
 \subsection{Fixed and variable sub-solvers}
 \label{sec:fixedvar}
@@ -887,6 +988,10 @@ variable; for a fixed number of sweeps set \code{"tol": "1e-30"}.
 The built-in configuration sets the CPR's \code{pre\_smooth} and
 \code{post\_smooth} to 0, so the reservoir solver does only the pressure
 correction, and all smoothing comes from the separate reservoir smoother.
+With \code{post\_smooth=1} System-CPR smooths twice per application, the first
+time on $\rho_r$ before the well solve, which has no counterpart in CPR.  That
+is a different, stronger and more expensive preconditioner, not a fair
+counterpart of CPR; the validations use 0 (\code{ps0} in configuration names).
 
 \subsection{CPRW pressure stage (\texttt{system\_cprw})}
 \label{sec:cprw}
@@ -930,8 +1035,18 @@ Option (\code{preconditioner.}) & Values & Built-in \\
 \end{tabular}
 \end{center}
 
-With \code{well\_transfer = classic} this is the same pressure system as on
-the classic \code{cprw} path.  The defaults were chosen on Norne with every
+With \code{well\_transfer = classic} the wells enter as on the classic
+\code{cprw} path.  The pressure \emph{matrix} is the classic one only with
+\code{well\_coarse\_diagonal = auto} and the identity rows as well: the built-in
+\code{contract\_d} differs from classic CPRW on multisegment wells.  The
+solution validation therefore uses \code{auto}
+(\code{addwells\_autodiag\_ident}).
+
+With an exact well solve the well residual at the pressure stage is zero
+(Section~\ref{sec:equivalence}), so restricting it changes nothing; only the
+prolongation distinguishes \code{full} from the other two transfers.
+
+The defaults were chosen on Norne with every
 well converted to one segment per connection, where the choices differed
 little (total linear iterations: \code{cellavg} 2569 against
 \code{cellblockavg} 2604; \code{contract\_d} 2569 against \code{row\_sum}
@@ -940,27 +1055,61 @@ gets \code{false}, while the built-in setup sets \code{true}.  The CPRW
 stage is CPU only.
 
 \subsection{Stage 0 (branch \texttt{pr/system-cpr-stage0})}
+\label{sec:stage0}
 
 The optional \code{leading\_well\_solve} applies the well solver before the
 pressure stage, so that the reservoir stages see $r_r - CD^{-1}r_w$:
-$M_{\text{on}} = E_0 + M_{\text{off}}(I - SE_0)$, where
-$E_0 d = (0,\,M_w^{-1}d_w)$ is that leading well solve.  Flow already makes
-the wells consistent before assembly (\code{iterateWellEquations},
-tolerance $10^{-4}$) and after the solve (well recovery).  But the
-preconditioner is applied to every Krylov vector, whose well parts are not
-small, so only experiments can tell whether stage~0 helps:
-\begin{itemize}[nosep]
-  \item With an exact well solve it does not.  The November benchmarks
-        (Section~\ref{sec:bench}) found no gain on any deck and a cost of
-        0.3--0.8\,\% per step on the CPU and 1--3.4\,\% on the GPU; the
-        December runs and the System-CPRW paper runs confirm it
-        (Section~\ref{sec:benchdec}).
-  \item With a fixed inexact well solve under BiCGStab(20) it cuts the
-        linear iterations by 27--76\,\% and is what makes those well solves
-        usable (Section~\ref{sec:paperinexact}).
+$M_{\text{on}}^{-1} = E_0 + M_{\text{off}}^{-1}(I - SE_0)$, where
+$E_0 d = (0,\,M_w^{-1}d_w)$ is that leading well solve.
+\begin{itemize}
+  \item \textbf{Exact well solve: no effect.}  Every vector has $d_w=0$
+        (Section~\ref{sec:equivalence}), so $E_0d=0$: stage~0 costs one
+        well solve and one product with $C$ and $D$ per application and
+        changes nothing.  The November benchmarks show this directly: with
+        GMRES(40) the Newton and linear counts are identical on the CPU on
+        MSW1 and x20 and within 0.1\,\% on Norne (Section~\ref{sec:stage0data}).
+        Larger changes appear only where rounding is amplified (BiCGStab,
+        GPU Hypre, adaptive time steps) and go both ways.
+  \item \textbf{Inexact well solve: it can help.}  Now $d_w\ne0$, and
+        without stage~0 the pressure stage ignores it.  Under BiCGStab(20)
+        stage~0 cuts the linear iterations by 27--76\,\% with one ILU0
+        application and by 6--34\,\% with three sweeps
+        (Section~\ref{sec:paperinexact}).  With GMRES(40) and three sweeps it
+        gave no gain (Section~\ref{sec:benchdec}).
 \end{itemize}
 It should stay off by default; it is worth keeping only together with
 inexact well solves.
+
+An earlier version of this document argued that stage~0 might help because
+the well parts of the Krylov vectors ``are not small''.  That is true only for
+inexact well solves.
+
+\subsection{When one ILU0 application is an exact well solve}
+\label{sec:wellsolvenodiff}
+
+In the November runs (GMRES(40) and BiCGStab(40)) every ILU0 well solve
+tested gave the same iterations as UMFPACK on the CPU.  The
+reason: block ILU0 creates no fill on a standard well (one block) or on a
+single-branch multisegment well (block tridiagonal when numbered along the
+branch), so in exact arithmetic one application is the exact LU solve.
+\code{opm-tests} had no branched multisegment well, so UMFPACK and ILU0
+could not be told apart.  The fishbone decks added in December have
+branched wells, and there one ILU0 application costs 30\,\% more linear
+iterations (Section~\ref{sec:wellbench}).
+
+\begin{notebox}
+The November notes add that after one sweep the residual is at rounding
+level, so that further sweeps change exactly nothing on the CPU.  That holds
+for their runs, not in general.  Under the System-CPRW
+paper's BiCGStab(20) with Dune AMG, one ILU0 application costs 31--34\,\%
+more linear iterations than UMFPACK on msw1 and x20, while two sweeps give
+UMFPACK's counts exactly (Section~\ref{sec:paperkrylov}).  So in floating
+point one application leaves an error that BiCGStab(20) notices.  It is
+probably the rounding error of a factorization that does not pivot between
+blocks, which the second sweep removes as one step of iterative
+refinement, but neither the matrix pattern nor the residual has been
+checked.
+\end{notebox}
 
 % ===================================================================
 \section{CPU Implementation (upstream)}
@@ -1132,13 +1281,13 @@ No regression test runs a full simulation with \code{system\_cpr}.
         solvent, \ldots).
   \item The well contributions must stay out of the matrix.
   \item CPU only upstream (GPU in the PR branch, Section~\ref{sec:gpu}).
-  \item \code{--cpr-reuse-setup} is ignored: the solver is only updated in
+  \item Upstream, \code{--cpr-reuse-setup} is ignored: the solver is only updated in
         place while the well structure is unchanged, and the Dune AMG of
         the pressure stage keeps its aggregation on update, so the
         aggregation of the first linear system stays until the wells
         change.  Classic CPRW rebuilds its solver every 30 linear solves by
-        default.  Fixed on \code{pr/system-cpr-reuse-setup} (12~December
-        2026, Section~\ref{sec:coarse}).
+        default.  Fixed on \code{pr/system-cpr-reuse-setup}, merged into
+        \code{dev/system-cpr} (12~December 2026, Section~\ref{sec:coarse}).
   \item A \code{loopsolver} well solver is not checked for being fixed
         (Section~\ref{sec:fixedvar}).
 \end{itemize}
@@ -1267,7 +1416,8 @@ Commit & Content \\
         weights are computed on the CPU and uploaded.
   \item \textbf{Built-in GPU defaults}: \code{dilu} smoother and
         \code{setupGpuAmgBackend} (Hypre or AMGX) for the coarse solve,
-        since \code{paroverilu0} and Dune AMG are CPU only.
+        since Dune AMG is CPU only and \code{paroverilu0} was too when the
+        PR was written (Section~\ref{sec:gpusmoother}).
   \item \textbf{\code{ISTLSolverGPUSystem}}: merges the well blocks,
         uploads the matrices (only the values when the structure is
         unchanged), creates, updates or rebuilds the solver, solves, and
@@ -1294,7 +1444,10 @@ NORNE\_ATW2013 & Hypre & 1480 / 1468 & 3684 / 3604 & 198\,s / 165\,s \\
 \bottomrule
 \end{tabular}
 \end{center}
-Iteration counts agree within about 1\,\%.  Unit tests
+Newton counts agree within 1.2\,\% and linear counts within 1\,\%, except
+Norne with Hypre (2.2\,\%), where host and device build different AMG
+hierarchies.  Equal counts do not prove equal solutions; that is tested in
+Section~\ref{sec:cpugpu}.  Unit tests
 (\code{test\_GpuSystemTypes}: non-square scalar matrices, \code{SystemMatrix}
 over GPU vs CPU blocks, no wells) pass; CUDA was not built.
 
@@ -1470,6 +1623,19 @@ of about $2\cdot10^8$, gave a residual of order 1 when placed inside a chain
 with random couplings.  In the decks such blocks belong to standard wells,
 where they do no harm.
 
+\subsection{ILU(0) smoother on the GPU (\texttt{pr/gpu-paroverilu0})}
+\label{sec:gpusmoother}
+
+The same JSON file should run on both backends, but the GPU factory did not know
+\code{paroverilu0}.  Its own \code{ilu0} is no substitute: \code{bsrilu02} does not
+pivot inside the $3\times3$ diagonal blocks, and on Norne it stops with a zero
+pivot in the step from day 41.  \code{OpmGpuILU0} inverts the diagonal blocks
+explicitly and factors in level sets, which for the structurally symmetric
+reservoir matrix is the natural-order ILU(0), the factorization of the CPU's
+\code{paroverilu0} on one process.  Commit \code{eb0adafeb} registers it under
+that name (serial, fill level 0, relaxation 1; other values are rejected).  It
+is merged into \code{dev/system-cpr} (\code{209cc6edc}).
+
 \subsection{Lessons from the earlier prototype}
 
 The April--June prototype (\code{gpusystem/} directory, a separate
@@ -1479,8 +1645,8 @@ findings still apply:
   \item \textbf{GPU preconditioner registry}: only \code{ilu0},
         \code{opmilu0}, \code{jac}, \code{dilu}, \code{cpr}, \code{cprt}
         (and Hypre/AMGX) exist for GPU operators.  An unregistered type
-        (e.g.\ \code{paroverilu0}) threw inside the constructor chain and
-        ended in a stack overflow.
+        (then e.g.\ \code{paroverilu0}) threw inside the constructor chain
+        and ended in a stack overflow.
   \item \textbf{Legacy BSR vs generic API}: \code{GpuSeqILU0} (\code{ilu0})
         uses the legacy BSR cuSPARSE API, while a matrix with block size 1
         (the CPR coarse matrix) uses the generic API on recent CUDA and
@@ -1550,9 +1716,9 @@ Laplacian) the setup went from 8.1 to 0.51\,s and the solve from 2.7 to
 0.062\,s.
 
 \begin{notebox}
-Use \code{install/hypre-w32-nounified}.  \code{flow\_blackoil} is linked with
-\code{RUNPATH}, so \code{LD\_LIBRARY\_PATH=install/hypre-w32-nounified/lib}
-selects it without rebuilding OPM.  \code{/opt/hypre} is broken on this GPU.
+Use \code{install/hypre-w32-nounified}; \code{build.sh} links it.  For an older
+binary, \code{LD\_LIBRARY\_PATH=install/hypre-w32-nounified/lib} selects it
+without rebuilding, because \code{flow\_blackoil} is linked with \code{RUNPATH}.  \code{/opt/hypre} is broken on this GPU.
 \end{notebox}
 
 \subsection{Results}
@@ -1601,33 +1767,6 @@ smoothers, eigenvalue estimates and GPU weakness should not be relied on
 until the tests are repeated with the wave32 build.  Its NaN guard remains
 useful.
 
-\subsection{Why the well solver made no difference}
-\label{sec:wellsolvenodiff}
-
-In the November runs (GMRES(40) and BiCGStab(40)) every ILU0 well solve
-tested gave the same iterations as UMFPACK on the CPU.  The
-reason: block ILU0 creates no fill on a standard well (one block) or on a
-single-branch multisegment well (block tridiagonal when numbered along the
-branch), so in exact arithmetic one application is the exact LU solve.
-\code{opm-tests} had no branched multisegment well, so UMFPACK and ILU0
-could not be told apart.  The fishbone decks added in December have
-branched wells, and there one ILU0 application costs 30\,\% more linear
-iterations (Section~\ref{sec:wellbench}).
-
-\begin{notebox}
-The November notes add that after one sweep the residual is at rounding
-level, so that further sweeps change exactly nothing on the CPU.  That holds
-for their runs, not in general.  Under the System-CPRW
-paper's BiCGStab(20) with Dune AMG, one ILU0 application costs 31--34\,\%
-more linear iterations than UMFPACK on msw1 and x20, while two sweeps give
-UMFPACK's counts exactly (Section~\ref{sec:paperkrylov}).  So in floating
-point one application leaves an error that BiCGStab(20) notices.  It is
-probably the rounding error of a factorization that does not pivot between
-blocks, which the second sweep removes as one step of iterative
-refinement, but neither the matrix pattern nor the residual has been
-checked.
-\end{notebox}
-
 % ===================================================================
 \section{Scaling the Well Equations (branch \texttt{dev/gpu-system})}
 \label{sec:scaling}
@@ -1659,13 +1798,241 @@ classic path (quasi-IMPES and cell-averaged well weights) serves a
 different purpose: it builds the CPRW pressure equation.
 
 % ===================================================================
+\section{Organization of the Experiments}
+\label{sec:experiments}
+% ===================================================================
+
+\subsection{Two folders: \texttt{lab} and \texttt{thesis}}
+
+Since 26 December 2026 the experiments are split by status:
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{lYY}
+\toprule
+ & \code{experiments/lab} & \code{experiments/thesis} \\
+\midrule
+Holds & all ongoing work & finished experiments that are in the thesis \\
+Now & \code{validation/cpu\_gpu}, \code{validation/well\_solve}, the five
+  benchmarks, the System-CPRW paper runs, \code{stress\_case} &
+  \code{validation/solution} (run \code{20261225\_233217}) and its companion
+  \code{validation/solution\_default\_tol} (\code{20261226\_003700}) \\
+Runner, tools, configurations, decks & developed here & own copy, only what
+  its experiments use \\
+Extra & -- & \code{stack/}: patches, build script and deck checksums; code
+  versions in \code{README.md} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The copy in \code{thesis} is deliberate: a change of a tool or of the
+configuration generator in \code{lab} cannot change a thesis experiment.  The
+price is that a bug has to be fixed in both.
+
+An experiment moves from \code{lab} to \code{thesis} when it is validated and
+its section is written: the experiment folder, the campaign the section uses,
+the report script, and any deck or tool the thesis lacks.  The move is checked
+by regenerating the write-up and rerunning one deck.  The steps are in
+\code{experiments/README.md}; the methodology is in
+\code{experiments/lab/README.md}.
+
+\subsection{How an experiment is defined and run}
+
+\needspace{16\baselineskip}
+Both folders have the same layout:
+\begin{lstlisting}[style=plain,language={}]
+run.sh                      the only way to run flow for an experiment
+configs/make-configs.sh     generates every solver JSON from its name
+decks.conf, decks/          deck aliases and our own decks
+tools/                      summaries, comparisons, plots
+<group>/<experiment>/       experiment.conf (what), README.md (why)
+results/                    one folder per run; not in git
+\end{lstlisting}
+
+\begin{lstlisting}[style=plain,language={}]
+cd experiments/thesis && ./run.sh validation/solution
+cd experiments/lab    && ./run.sh benchmark/well_solver "x20"
+\end{lstlisting}
+
+The optional second argument selects the cases that match it.
+
+\begin{itemize}
+  \item \textbf{One source stack.}  Every experiment uses
+        \code{opm-simulators} on \code{dev/system-cpr}, which merges the
+        feature branches, so comparisons never mix code bases.
+  \item \textbf{The name defines the configuration.}  For example
+        \code{syscpr\_paroverilu0\_amg\_umfpack\_gmres40\_ps0} is System-CPR
+        with a \code{paroverilu0} smoother, Dune AMG, UMFPACK well solve,
+        GMRES(40) and \code{post\_smooth=0}.  JSON files are never edited by
+        hand.
+  \item \textbf{Provenance.}  \code{run.sh} refuses uncommitted changes and
+        records the commits, the build, the options, the exact JSON file and
+        the command of every run.
+  \item \textbf{Validation before benchmark.}  \code{validation/} shows that
+        the code computes the right thing, \code{benchmark/} measures its
+        cost.  Validations are repeated after a change of the stack.
+\end{itemize}
+Notes written before the split give paths as \code{experiments/...}; except
+for the two thesis runs, these are now \code{experiments/lab/...}.
+
+% ===================================================================
+\section{Validation on Pinned Time Steps (25--26 December 2026)}
+\label{sec:validation}
+% ===================================================================
+
+\subsection{What can be validated, and how}
+\label{sec:validmethod}
+
+\paragraph{Why the time steps are pinned.}
+OPM chooses the time steps from the Newton iterations, among other things, and
+the linear solver changes those.  With adaptive steps two solvers therefore
+compute backward-Euler solutions on different step sequences, and what is
+compared is a time-discretization error: up to 0.33\,\% between System-CPR(W)
+and its classic counterpart, as much as between CPR and CPRW themselves.
+Both validations below give every run of a deck the same list of steps
+(\code{--time-step-control=hardcoded}) and reject the comparison if a run
+leaves it.
+
+\paragraph{Common settings.}
+Newton and well tolerances 100 times tighter than OPM's defaults, with nothing
+relaxed; up to 100 Newton iterations per step; no limit on well-control
+switches.  The last one matters: by default OPM freezes a well's control after
+three switches to the same control in one step, wherever the Newton path left
+it, and one such freeze on Norne made CPRW and System-CPRW differ by
+0.016\,\%.
+
+\paragraph{Criterion.}
+All cumulatives (oil, water and gas production, water and gas injection;
+field and every well, in \% of the field cumulative) agree within 0.001\,\% at
+the last report step.  The threshold is a choice between two measurements,
+$1.3\cdot10^{-5}$\,\% with these tolerances and 0.0027--0.0033\,\% with OPM's
+defaults; it is not derived from the tolerances.  The summary files store
+single precision, so one unit in the last place (ulp) is
+$6.0\cdot10^{-6}$ to $1.2\cdot10^{-5}$\,\% of a value.
+
+\paragraph{What a pass means.}
+Newton's residual does not depend on the linear solver
+(Section~\ref{sec:newton-convergence}).  A pass therefore shows that both
+solvers bring Newton to the same solution of the same discrete equations, and
+that assembling the full system and recovering the wells introduces no error
+that survives in the converged state.  It does not show that
+\begin{itemize}[nosep]
+  \item the discrete model is right: an error in the shared assembly or well
+        model would appear in both runs;
+  \item every linear system is assembled exactly: Newton can also converge,
+        more slowly, with a slightly wrong matrix.  The nearly equal
+        \emph{iteration counts} are the evidence for that;
+  \item one solver is cheaper: these runs are not timing runs;
+  \item MPI runs agree: every run used one process.
+\end{itemize}
+
+\subsection{\texttt{validation/solution}: full space against Schur-reduced}
+\label{sec:solution}
+
+\textbf{Question:} does the full-space formulation change the simulated
+solution?  Each full-space method runs against its reduced counterpart with the
+same components: \code{paroverilu0} smoother, Dune AMG, GMRES(40), tol 0.005,
+on the CPU.
+\begin{itemize}[nosep]
+  \item System-CPR (\code{ps0}) against CPR; System-CPRW against CPRW, with
+        CPRW's well pressure equations (Section~\ref{sec:cprw}).
+  \item Well solve on the full-space side: UMFPACK, or 3 or 10 ILU0 sweeps.
+        So there are 8 configurations and 6 comparisons per deck.
+\end{itemize}
+
+\textbf{Result: pass} (run \code{20261225\_233217}, 32 runs, none failed a
+step).  Largest final difference over the field, all wells and the three well
+solves, in \%; the companion run \code{20261226\_003700} repeats everything
+with OPM's default tolerances:
+
+\begin{center}
+\small
+\begin{tabular}{lrllll}
+\toprule
+ & & \multicolumn{2}{c}{Tight tolerances (the experiment)} & \multicolumn{2}{c}{Default tolerances (companion)} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Deck & Steps & Sys-CPR & Sys-CPRW & Sys-CPR & Sys-CPRW \\
+\midrule
+norne & 353 & $2.1\cdot10^{-6}$ & $2.1\cdot10^{-6}$ & $5.7\cdot10^{-4}$ & $2.7\cdot10^{-3}$ \\
+msw1 & 81 & $3.5\cdot10^{-6}$ & $1.1\cdot10^{-5}$ & $5.9\cdot10^{-3}$ & $3.3\cdot10^{-3}$ \\
+ml8s1 & 87 & $5.2\cdot10^{-6}$ & $1.0\cdot10^{-5}$ & $1.2\cdot10^{-3}$ & $2.5\cdot10^{-3}$ \\
+x20 & 34 & $6.2\cdot10^{-6}$ & $3.1\cdot10^{-6}$ & $4.6\cdot10^{-4}$ & $3.0\cdot10^{-3}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+  \item With tight tolerances every maximum is one ulp of the value it comes
+        from: the solutions agree to the resolution of the output.
+  \item With the default tolerances 16 of the 24 comparisons exceed
+        0.001\,\%.  The differences shrink with the tolerances, as they must if
+        both formulations solve the same equations.
+  \item The runs of CPR, CPRW and System-CPRW reproduce those of
+        22 December exactly (all summary vectors except the CPU time).
+\end{itemize}
+
+\textbf{Iteration counts} (tight tolerances, UMFPACK) agree with the
+equivalence of Section~\ref{sec:equivalence}:
+
+\begin{center}
+\small
+\begin{tabular}{lrrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{CPR} & \multicolumn{2}{c}{Sys-CPR, \code{ps0}} & \multicolumn{3}{c}{$\Delta$ linear (\%)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-8}
+Deck & Newton & Linear & Newton & Linear & \code{ps0} & \code{post\_smooth=1} & Sys-CPRW/CPRW \\
+\midrule
+norne & 2295 & 14\,974 & 2290 & 15\,020 & $+0.3$ & $-7.9$ & $-1.9$ \\
+msw1 & 652 & 4\,087 & 669 & 4\,089 & $+0.0$ & $-2.5$ & $-9.2$ \\
+ml8s1 & 909 & 7\,026 & 889 & 6\,928 & $-1.4$ & $-6.5$ & $+1.4$ \\
+x20 & 365 & 3\,783 & 378 & 3\,864 & $+2.1$ & $-2.2$ & $-1.0$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Until 25 December System-CPR ran with \code{post\_smooth=1}.  The 2--8\,\%
+fewer iterations it then needed came mostly from that extra smoothing step,
+not from the formulation.  The $-9.2$\,\% of System-CPRW on msw1 goes with
+8\,\% fewer Newton iterations (644 against 703); per Newton iteration the
+counts agree within 1\,\%.
+
+\subsection{\texttt{validation/cpu\_gpu}: GPU against CPU}
+\label{sec:cpugpu}
+
+\textbf{Question:} does the GPU backend compute the same solution as the CPU
+backend?  One configuration on both: System-CPR (\code{ps0}) with
+\code{paroverilu0} (Section~\ref{sec:gpusmoother}), Hypre on the backend's own
+device, UMFPACK on the host, GMRES(40).  This experiment is still in
+\code{experiments/lab}.
+
+\textbf{Result: pass} (run \code{20261226\_131743}, 8 runs, none failed a
+step).  The field pressure is compared too, at every report step:
+
+\begin{center}
+\small
+\begin{tabular}{lrlrlr}
+\toprule
+Deck & Steps & Final difference (\%) & ulps & Pressure, worst (\%) & $\Delta$ linear (\%) \\
+\midrule
+norne & 362 & $6.2\cdot10^{-5}$ & 29 & $5.7\cdot10^{-5}$ & $0.0$ \\
+msw1 & 77 & $2.7\cdot10^{-6}$ & 1 & $6.3\cdot10^{-6}$ & $-1.9$ \\
+ml8s1 & 87 & $1.3\cdot10^{-5}$ & 2 & $1.1\cdot10^{-5}$ & $+1.0$ \\
+x20 & 34 & $3.1\cdot10^{-5}$ & 5 & $9.8\cdot10^{-6}$ & $-1.7$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The larger values on norne and x20 do not point to the GPU code: there the
+CPU run is the one that differs from the other runs (this campaign and that of
+23 December), and the GPU run agrees with them.  On norne most of the
+difference comes from one step in which the CPU run stopped Newton after 3
+iterations and the others after 4.  Even tight tolerances thus do not
+guarantee agreement to one ulp.
+
+% ===================================================================
 \section{Benchmarks, November 2026}
 \label{sec:bench}
 % ===================================================================
 
 Runs from 25--27 November 2026 on branch \code{pr/system-cpr-stage0}
 (Release, OpenMP, MPI, HIP), one thread,
-\code{--matrix-add-well-contributions=false}.  The base \code{system\_cpr}
+\code{--matrix-add-well-contributions=false}.  The \code{system\_cpr} base
 configuration: BiCGStab(20), DILU reservoir smoother (loopsolver, 1
 iteration), CPR with TrueIMPES weights and \code{post\_smooth=1}, ILU0 or
 Hypre BoomerAMG (GPU parameters) as coarse solver, UMFPACK well solver.
@@ -1693,7 +2060,7 @@ GMRES(40) & GPU & 107 & 694 & 16794 & 1 & 2:20--2:23 \\
 \end{tabular}}
 \end{center}
 With \code{maxiter=20} the linear solver often hits the limit, which causes
-about 10--28$\times$ more time steps; \code{maxiter=40} is 3.5--7$\times$
+about 8--28$\times$ more time steps; \code{maxiter=40} is 3.4--7$\times$
 faster.  The GPU is 2.2$\times$ slower at this size.
 
 \subsection{NORNE\_ATW2013 (44k cells, standard wells)}
@@ -1715,8 +2082,8 @@ GMRES(40) & GPU & 1197--1209 & 6797--6887 & 70 & 153--156 & 4:56--4:59 \\
 \bottomrule
 \end{tabular}
 \end{center}
-Hypre halves the wall time compared with ILU0.  Its setup is 30--50\,\% of
-the linear solve time, and it is slower on the GPU than on the CPU.  ILU0
+Hypre roughly halves the CPU wall time compared with ILU0.  Its setup is
+30--50\,\% of the linear solve time, and it is slower on the GPU than on the CPU.  ILU0
 well solvers with 3, 10 or 20 sweeps give byte-identical results on the
 CPU and match UMFPACK.
 
@@ -1761,11 +2128,13 @@ CPRW, BiCGStab(20) (default) & 305 & 820 & 1640 & 34 & 109 & 46 & 3:42 \\
 \bottomrule
 \end{tabular}}
 \end{center}
-OPM's default is 1.6$\times$ faster than the best \code{system\_cpr} CPU
-run, and only 15\,\% slower than \code{system\_cpr} with GMRES(40) on the
-GPU (3:09).  \code{system\_cpr} needs 36\,\% fewer preconditioner
-applications, but each costs 3.2$\times$ as much, and each setup
-2.7$\times$.
+OPM's default (3:42) is 1.6$\times$ faster than the best \code{system\_cpr} CPU
+run of this table, and 17\,\% slower than \code{system\_cpr} with GMRES(40) on
+the GPU (3:09).  With GMRES(40) \code{system\_cpr} needs 36\,\% fewer
+preconditioner applications than CPRW, but each costs 3.2$\times$ as much, and
+the setup 2.6$\times$.  The comparison changes the coarse solver, the smoother
+and the pressure stage together with the formulation, so the 36\,\% cannot be
+credited to the full-space formulation (Section~\ref{sec:equivalence}).
 
 \subsection{Inside the \texttt{system\_cpr} structure (CPU, GMRES(40))}
 
@@ -1792,9 +2161,9 @@ hierarchy (before the fix of 12 December).}
   \item \textbf{\code{post\_smooth=0}}: the separate reservoir smoother
         already acts as the CPR post-smoother.  Dropping the inner DILU
         sweep costs 13--18\,\% more iterations but saves about 30\,ms per
-        application, a net gain of 6--10\,\%.
+        application: 6--10\,\% less linear solve time, 3--7\,\% less wall time.
   \item \textbf{\code{add\_wells=true}} (CPRW pressure stage): the largest
-        single gain, with 18\,\% fewer linear iterations, 28\,\% less linear
+        single gain, with 18\,\% fewer linear iterations, about 28\,\% less linear
         solve time and a cheaper setup; the fastest \code{system\_cpr} CPU
         configuration (5:34).
   \item \textbf{LoopSolver overhead} (verified in dune-istl): a
@@ -1847,19 +2216,20 @@ X20 (Hypre)    & GMRES    & CPU & 225 / 225   & 1299 / 1299   & 267.2 / 262.5 \\
 \end{center}
 
 With GMRES, stage~0 leaves the Newton and linear iteration counts unchanged
-(or within 1\,\%), and the solve time moves by at most 2\,\%, the size of the
-run-to-run timing noise (the X20 CPU run is even 1.8\,\% \emph{faster},
+(or within 1.4\,\%, on the GPU), and the solve time moves by about 2\,\% at
+most, the size of the run-to-run timing noise (the X20 CPU run is even 1.8\,\% \emph{faster},
 with identical iterations).  With BiCGStab the changes go both ways; the
 largest are on MSW1, $-5$\,\% solve time on the CPU and $+10$\,\% on the
 GPU.  This fits BiCGStab amplifying rounding-level perturbations, not a
-systematic effect.  The ILU0 well-solver variants and the maxiter-20 Norne
+systematic effect, and agrees with the theory: with an exact well solve
+stage~0 has nothing to act on (Section~\ref{sec:equivalence}).  The ILU0 well-solver variants and the maxiter-20 Norne
 runs show the same pattern.
 
 \subsection{Conclusions}
 
 \begin{enumerate}
-  \item Stage~0 gives no consistent gain
-        (Section~\ref{sec:stage0data}).
+  \item Stage~0 gives no gain (Section~\ref{sec:stage0data}), as expected
+        with an exact well solve.
   \item The well solve need not reach machine precision: it is part of the
         preconditioner, so it affects the preconditioner's quality, not the
         correctness of the Newton step.  In these runs ILU0 with one sweep
@@ -1869,19 +2239,20 @@ runs show the same pattern.
         \code{maxiter=20} is too tight.  JSON files should always set
         \code{restart}.
   \item Hypre is the strongest coarse solver, but its setup takes
-        30--63\,\% of the linear solve time.
-  \item The GPU pays off from about 280k cells, where the setup becomes
-        the bottleneck.
+        25--64\,\% of the linear solve time.
+  \item Against \code{system\_cpr} itself on the CPU, the GPU is faster on
+        Norne (44k cells) and x20 (281k), and slower on MSW1 (14k).  On x20
+        the setup is about half of its linear solve time.
   \item On SECTOR01X20\_MSW2 the default CPRW beats \code{system\_cpr} on
         the CPU.  The Dune AMG rows of these runs used a stale AMG
         hierarchy; after the fix of 12 December CPRW still wins, 3:31
         against 4:28 (Section~\ref{sec:coarse}).  The recommended
-        \code{system\_cpr} settings are \code{post\_smooth=0} and
+        \code{system\_cpr} settings on the CPU are \code{post\_smooth=0} and
         \code{add\_wells=true}.
 \end{enumerate}
 
 % ===================================================================
-\section{Validations and Benchmarks, December 2026}
+\section{Benchmarks, December 2026}
 \label{sec:benchdec}
 % ===================================================================
 
@@ -1891,6 +2262,11 @@ configs, one runner; see \code{numerical-experiments-tutorial.tex}).  The
 full tables, run IDs, commits and the commands to reproduce the System-CPRW
 paper runs are in \code{benchmarks-december-26.tex}.  Each subsection below
 is meant to be one slide: a short table and its take-away.
+
+These runs use \code{post\_smooth=1} in System-CPR unless ``ps0'' is stated, so
+System-CPR smooths twice per application and CPRW once.  Here ``ms per linear
+it'' is the whole linear solve time, setup included, per linear iteration; the
+November tables exclude the setup.
 
 \subsection{Setup}
 
@@ -1925,10 +2301,11 @@ fishx20 (SECTOR01X20\_ML8\_*) & 281\,080 & 8 fishbone MSWs (32 branches) \\
 \bottomrule
 \end{tabular}
 \end{center}
-x20 is the System-CPRW paper's Sector-MSW.  ml8s1, spe9 and the x20
-fishbone decks appear only in the subsections dated 12--17 December.
+x20 is the System-CPRW paper's Sector-MSW.  In this section, ml8s1,
+spe9 and the x20 fishbone decks appear only in the subsections dated
+12--17 December.
 
-\subsection{Validations: all pass}
+\subsection{Validations of 6--8 December}
 
 \begin{center}
 \small
@@ -1943,8 +2320,11 @@ Same physics as CPRW & cumulatives within 0.1\,\% & 0.05\,\% & pass \\
 \bottomrule
 \end{tabular}
 \end{center}
-\textbf{Take-away:} the GPU backend and every well-solve variant compute the
-same thing, and System-CPR reproduces CPRW's production.
+\textbf{Take-away:} all pass, but the first three compare iteration counts, not
+solutions, and the last one used adaptive time steps and changed the smoother,
+the coarse solve and the formulation at once.  The two questions about the
+solution are answered by the pinned-step validations of
+Section~\ref{sec:validation}, which replace rows 1, 2 and 4.
 
 \subsection{System-CPR against CPRW}
 
@@ -1984,10 +2364,13 @@ x20 & 2\,044 & 1\,299 & 61.5 & 205.5 & 73.1 \\
 \bottomrule
 \end{tabular}
 \end{center}
-\textbf{Take-away:} System-CPR needs fewer iterations on the MSW decks (x20:
-$-36\,\%$), but on the CPU each iteration costs 1.5--3.3$\times$ as much as
-CPRW's.  So System-CPR is slower on the CPU because of the Hypre coarse
-solve's cost per iteration, not because of the iteration count.
+\textbf{Take-away:} System-CPR with Hypre needs fewer iterations on the MSW
+decks (x20: $-36\,\%$) and more on norne ($+20\,\%$), and on the CPU each
+iteration costs 1.5--3.3$\times$ as much as CPRW's.  The high cost per iteration
+makes it slower on the CPU; the Hypre coarse solve, the second smoothing step
+and the extra products with $A$ all contribute.  The fewer iterations are not an
+effect of the formulation: with CPR's components System-CPR needs CPR's
+iterations (Section~\ref{sec:solution}).
 
 \subsection{Outer solver}
 
@@ -2008,7 +2391,7 @@ BiCGStab(40) & GPU & 47.7 & \textbf{74.2} & 329.6 & 221.5 \\
 \bottomrule
 \end{tabular}
 \end{center}
-\textbf{Take-away:} GMRES(40) is the fastest everywhere, or within noise
+\textbf{Take-away:} GMRES(40) is the fastest everywhere, or within 2\,\%
 of the fastest.  BiCGStab needs fewer linear iterations but more Newton
 iterations.  FGMRES has no GPU version and is needed only for a Krylov well
 solve.
@@ -2153,8 +2536,9 @@ Stage 0, ILU0 3 sweeps & $+0.6$ & $+3.0$ & $-1.3$ & $+26.7$ & $-1.4$ & $-0.2$ & 
 \end{center}
 \textbf{Take-away:} the per-well solve adds no measurable cost (within
 $\pm$1.3\,\%, x20 included), so threaded or batched well solves can start
-from it.  With GMRES(40), stage~0 gives no gain: on x20 it costs up to
-3.7\,\%, and with an inexact well solve on the branched wells (GPU) it
+from it.  With GMRES(40), stage~0 gives no gain: with UMFPACK all changes are
+small, as the theory predicts (Section~\ref{sec:stage0}), on x20 three ILU0
+sweeps cost up to 3.7\,\%, and with an inexact well solve on the branched wells (GPU) it
 costs 27\,\%.  Under BiCGStab(20) it does help inexact well solves
 (Section~\ref{sec:paperinexact}).
 
@@ -2221,8 +2605,8 @@ Hypre, ps0 & GPU & 439.2 (4) & 1554.6 (19) & \textbf{1376.6} (12) \\
         method: $-14\,\%$ (s1, ps0) to $+5$--$9\,\%$ (s2, bhp\_1m), against
         $-18\,\%$ on x20.  Its linear setup takes 1.4--1.9$\times$ CPRW's,
         since Hypre redoes its setup on every solve.
-  \item Here CPRW is 9--20\,\% faster with BiCGStab(40) than with
-        GMRES(40), the opposite of x20.
+  \item Here CPRW takes 9--20\,\% more time with GMRES(40) than with
+        BiCGStab(40), the opposite of x20.
   \item On the CPU, System-CPR with the CPRW pressure stage (Dune AMG,
         ps0 + add wells) needs 11--14\,\% fewer linear iterations than
         CPRW with GMRES on s2 and s1, but is 20--39\,\% slower (91--97
@@ -2261,9 +2645,13 @@ ml8s2 & 0.0982 & 0.0839 & $-1.4\,\%$ & $+3.6\,\%$ \\
 
 \noindent\textbf{Take-away:}
 \begin{itemize}[nosep]
-  \item The system formulation does not change the solution: every system
-        method is within 0.1\,\% of its classic counterpart, with and without
-        stage~0.  Against CPRW, CPR and System-CPR exceed 0.1\,\% on ml8s2
+  \item Every system method is within 0.1\,\% of its classic counterpart,
+        with and without stage~0.  These runs used adaptive time steps and
+        default tolerances, so the differences are mostly
+        time-discretization errors; where all methods took the same number of
+        steps (SPE9, x20) they are at most 0.0004\,\%.  The evidence that the formulation does not change
+        the solution is the pinned-step validation
+        (Section~\ref{sec:solution}).  Against CPRW, CPR and System-CPR exceed 0.1\,\% on ml8s2
         only (0.15--0.28\,\%); upstream CPR does too, so that is the spread
         between the two pressure stages.
   \item Over time the differences are larger only at the first report step
@@ -2272,7 +2660,7 @@ ml8s2 & 0.0982 & 0.0839 & $-1.4\,\%$ & $+3.6\,\%$ \\
   \item With the exact well solve, stage~0 gives no gain: $-2.3$ to
         $+7.4\,\%$ linear iterations, $-1.7$ to $+5.9\,\%$ wall time (repeat
         spread $\leq 3.5\,\%$).  With inexact well solves it does (next
-        subsection).
+        subsection), as Section~\ref{sec:stage0} explains.
   \item System-CPRW costs about the same as CPRW on the CPU ($-2.6$ to
         $+0.8\,\%$ wall time).  SPE9 matches Elyes's counts exactly; the
         other decks differ by up to 8\,\% (older upstream base), so the paper
@@ -2314,7 +2702,8 @@ System-CPRW & UMFPACK & 1\,637 (107) & 1\,662 (106) & 1\,755 (97) & 1\,819 (102)
         application without stage~0 costs up to 13$\times$ the linear
         iterations (ml8s1: 759 steps, 311 chops).
   \item Stage~0 makes the inexact well solves usable: $-27$ to $-76\,\%$
-        linear iterations with one application.  With stage~0 and 3 sweeps
+        linear iterations with one application, $-6$ to $-34\,\%$ with three
+        sweeps.  With stage~0 and 3 sweeps
         the wall time is $-11$ to $+2\,\%$ of the exact solve's.
   \item Physics: at tol 0.005, 15 of the 16 inexact runs differ from CPR
         or CPRW by more than 0.1\,\% (up to 0.49\,\%; on ml8s1 well above
@@ -2365,11 +2754,12 @@ BiCGStab(20) & System-CPR & UMFPACK & 801 & 728 \\
 \begin{itemize}[nosep]
   \item His breakdown reproduces on our code: one inner iteration costs
         3.7$\times$ (x20) and 3.8$\times$ (msw1) the exact linear
-        iterations, and five inner iterations give the exact counts.
+        iterations, and five inner iterations give the exact counts within
+        0.4\,\%.
   \item The cause is the single inner Krylov iteration, not DILU.  One
         inner FGMRES iteration with ILU0 breaks down too, and so does
         System-CPR, while one fixed DILU or ILU0 application under the same
-        FGMRES(20) costs only 2--12\,\%.  On these block-tridiagonal well matrices serial DILU
+        FGMRES(20) costs only 2--11\,\%.  On these block-tridiagonal well matrices serial DILU
         equals ILU0 in exact arithmetic, so our suggestion was wrong.  The
         mechanism is not known: in exact arithmetic, one FGMRES iteration
         with an exact preconditioner returns the exact solution.
@@ -2386,26 +2776,33 @@ BiCGStab(20) & System-CPR & UMFPACK & 801 & 728 \\
 \subsection{Conclusions}
 
 \begin{enumerate}
-  \item All four validations pass on the December stack.
+  \item Neither the full-space formulation nor the GPU backend changes the
+        solution: on pinned time steps with tight tolerances the production
+        agrees within $1.1\cdot10^{-5}$\,\% (System-CPR(W) against CPR(W))
+        and $6.2\cdot10^{-5}$\,\% (GPU against CPU).
+  \item With an exact well solve and the same components, System-CPR is CPR:
+        same iterations, no gain from the formulation.  Its gains must come
+        from what the formulation \emph{allows}: other components (Hypre on
+        the GPU), and cheaper inexact or device well solves.
   \item The GPU pays off at scale.  On x20 (281k cells), System-CPR on the
         GPU beats CPRW on the CPU by 13\,\% with the defaults and by
-        18\,\% with Hypre \code{post\_smooth=0}.  Below 50k cells it is
-        slower than CPRW.  On the x20 fishbone decks it is only about even
+        18\,\% with Hypre \code{post\_smooth=0}.  On the decks up to 44k
+        cells it is slower than CPRW; no deck in between was run.  On the x20 fishbone decks it is only about even
         with CPRW BiCGStab(40) ($-14$ to $+9\,\%$).
-  \item On the CPU, CPRW stays faster on norne and x20.  System-CPR saves
-        iterations, but its Hypre CPU coarse solve makes each iteration
-        1.5--3.3$\times$ more expensive.
+  \item On the CPU, CPRW stays faster on norne and x20.  System-CPR with
+        Hypre saves iterations on the MSW decks, but each costs
+        1.5--3.3$\times$ as much.
   \item GMRES(40) is the outer solver to use for System-CPR (for CPRW,
         BiCGStab(40) wins on the x20 fishbone decks).  UMFPACK or cyclic
         reduction is the well solve, and the per-well solve has no
         overhead.
-  \item With the exact well solve, stage~0 gives no gain, as in November,
-        also with the System-CPRW paper's configurations.  With fixed
+  \item With the exact well solve, stage~0 can have no effect in theory, and
+        no benchmark shows a systematic one, also with the System-CPRW paper's configurations.  With fixed
         inexact well solves under BiCGStab(20) it cuts the linear
         iterations by up to 76\,\% and is what makes them usable.
   \item With the paper's configurations, System-CPR and System-CPRW
         reproduce the production of CPR and CPRW within 0.1\,\% on all five
-        decks.
+        decks, with adaptive time steps.
   \item Inexact well solves are harmless once they are accurate enough:
         two ILU0 sweeps on single-branch wells, five inner Krylov
         iterations.  Below that they cost a lot under BiCGStab(20) or with
@@ -2423,6 +2820,19 @@ BiCGStab(20) & System-CPR & UMFPACK & 801 & 728 \\
 
 Collected from all notes.  None of these had been started at the time of
 writing, unless stated.
+
+\paragraph{Validation.}
+\begin{itemize}
+  \item Decide whether \code{validation/cpu\_gpu} goes to the thesis; it has
+        passed and has a write-up.
+  \item Repeat the System-CPR benchmarks with \code{ps0} where they are
+        compared with CPR or CPRW, and add a CPR baseline: today's
+        comparison with CPRW changes several components at once.
+  \item Validate MPI runs; nothing here covers them.
+  \item Back up what exists only on the development machine: the x20 deck
+        (not in upstream \code{opm-tests}) and all raw results, which are
+        not in git.
+\end{itemize}
 
 \paragraph{Algorithm and performance.}
 \begin{itemize}
@@ -2460,9 +2870,10 @@ writing, unless stated.
         BiCGStab(20) on single-branch wells: the matrix pattern and the
         residual after one application
         (Section~\ref{sec:wellsolvenodiff}).
-  \item Reproducibility: push \code{dev/system-cpr@8284929e6} and
-        opm-common \code{syssolver@5ad8d4e95}, which exist only locally, and
-        archive the raw results, which are git-ignored.
+  \item Reproducibility: \code{dev/system-cpr} is pushed to the fork and
+        contains \code{8284929e6}.  The opm-common commit
+        \code{5ad8d4e95} (build system only) is still local; a patch is in
+        \code{experiments/thesis/stack}.
 \end{itemize}
 
 \paragraph{GPU.}
@@ -2504,8 +2915,9 @@ writing, unless stated.
   \item Complete the December campaign: 3 repeats for the coarse and well
         solver benchmarks (cut for time; their x20 runs were added on 8 and
         9 December).
-  \item Consider \code{post\_smooth=0} as the Hypre default: it was faster
-        on msw1, norne and x20, on the CPU and the GPU (1 repeat).
+  \item Use \code{post\_smooth=0} with Hypre too: it was faster on msw1,
+        norne and x20, on the CPU and the GPU (1 repeat), and it is the
+        fair counterpart of CPR.
   \item Reduce the Hypre cost per iteration on the CPU (3.3$\times$ CPRW's
         on x20): setup reuse, for example a setup frequency for
         \code{HyprePreconditioner} as AMGX has, and CPU-tuned BoomerAMG
@@ -2555,7 +2967,10 @@ writing, unless stated.
     campaign (Section~\ref{sec:benchdec}); device well solve by cyclic
     reduction; AMG reuse fix for the system solver (12 December); runs on
     the x20 fishbone decks and for the System-CPRW paper (12--17
-    December).
+    December); validations redesigned on pinned time steps (18--23
+    December), \code{paroverilu0} on the GPU, and rerun with
+    \code{post\_smooth=0} (25--26 December); experiments split into
+    \code{lab} and \code{thesis} (26 December).
 \end{description}
 
 % ===================================================================
@@ -2570,8 +2985,12 @@ writing, unless stated.
 File & Date & Status \\
 \midrule
 \endhead
-\code{benchmarks-december-26.tex} & Dec 2026 & current validations, benchmarks and System-CPRW paper runs.  The first two parts are generated by \code{experiments/tools/campaign\_report.py}; the paper part is written by hand, so rerunning the script would drop it \\
-\code{numerical-experiments-tutorial.tex} & Dec 2026 & how to reproduce campaigns and single experiments \\
+\code{solution\_validation\_convergence\_check\_2512.tex} & Dec 2026 & current reference for \code{validation/solution} (runs of 25--26 December) \\
+\code{cpu\_gpu\_validation\_2612.tex} & Dec 2026 & current reference for \code{validation/cpu\_gpu} (run of 26 December) \\
+\code{solution\_validation\_convergence\_check\_2212.tex}, \code{cpu\_gpu\_validation\_2312.tex} & Dec 2026 & the same validations with \code{post\_smooth=1}; superseded \\
+\code{solution\_validation\_convergence\_check.tex} & Dec 2026 & why the time steps are pinned (runs of 18 December) \\
+\code{benchmarks-december-26.tex} & Dec 2026 & current benchmarks; its validations are superseded, except the well-solve one.  Also the System-CPRW paper runs.  The first two parts are generated by \code{experiments/lab/tools/campaign\_report.py}; the paper part is written by hand, so rerunning the script would drop it \\
+\code{numerical-experiments-tutorial.tex} & Dec 2026 & how to reproduce campaigns and single experiments; written before the \code{lab}/\code{thesis} split and the redesigned validations \\
 \code{gpu\_system\_cpr\_device\_well\_solve.tex} & Dec 2026 & current reference for the device well solve; its ILU0 exactness holds in exact arithmetic only (Section~\ref{sec:wellsolvenodiff}) \\
 \code{system\_cpr\_cpu\_implementation.tex} & Nov 2026 & current reference for algorithm and CPU code \\
 \code{system\_cpr\_stage0\_outer\_solver\_benchmarks.tex} & Nov 2026 & earlier benchmarks (other defaults; stale Dune AMG); see Dec 2026.  ``Further ILU0 sweeps add exactly zero'' holds for its runs only \\
