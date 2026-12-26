@@ -1,0 +1,46 @@
+diff --git a/src/utilities/_hypre_utilities.hpp b/src/utilities/_hypre_utilities.hpp
+index 67f80446a..6e669322e 100644
+--- a/src/utilities/_hypre_utilities.hpp
++++ b/src/utilities/_hypre_utilities.hpp
+@@ -415,6 +415,11 @@ using hypre_DeviceItem = sycl::nd_item<3>;
+ #define HYPRE_WARP_SIZE       32
+ #define HYPRE_WARP_BITSHIFT   5
+ #define HYPRE_WARP_FULL_MASK  0xFFFFFFFF
++#elif defined(HYPRE_USING_HIP) && defined(HYPRE_HIP_WAVE32)
++/* RDNA GPUs (gfx10xx/gfx11xx/gfx12xx) execute in wave32 by default */
++#define HYPRE_WARP_SIZE       32
++#define HYPRE_WARP_BITSHIFT   5
++#define HYPRE_WARP_FULL_MASK  0xFFFFFFFFULL
+ #elif defined(HYPRE_USING_HIP)
+ #define HYPRE_WARP_SIZE       64
+ #define HYPRE_WARP_BITSHIFT   6
+@@ -1281,11 +1286,12 @@ T __shfl_xor_sync(hypre_mask mask, T val, hypre_int lanemask, hypre_int width =
+    return __shfl_xor(val, lanemask, width);
+ }
+ 
++#if !defined(__HIP_PLATFORM_AMD__)
+ static __device__ __forceinline__
+ void __syncwarp()
+ {
+ }
+-
++#endif
+ #endif // #if defined(HYPRE_USING_HIP) || (CUDA_VERSION < 9000)
+ 
+ static __device__ __forceinline__
+diff --git a/src/utilities/device_utils.h b/src/utilities/device_utils.h
+index 86e4be87c..c77776ce9 100644
+--- a/src/utilities/device_utils.h
++++ b/src/utilities/device_utils.h
+@@ -220,6 +220,11 @@ using hypre_DeviceItem = sycl::nd_item<3>;
+ #define HYPRE_WARP_SIZE       32
+ #define HYPRE_WARP_BITSHIFT   5
+ #define HYPRE_WARP_FULL_MASK  0xFFFFFFFF
++#elif defined(HYPRE_USING_HIP) && defined(HYPRE_HIP_WAVE32)
++/* RDNA GPUs (gfx10xx/gfx11xx/gfx12xx) execute in wave32 by default */
++#define HYPRE_WARP_SIZE       32
++#define HYPRE_WARP_BITSHIFT   5
++#define HYPRE_WARP_FULL_MASK  0xFFFFFFFFULL
+ #elif defined(HYPRE_USING_HIP)
+ #define HYPRE_WARP_SIZE       64
+ #define HYPRE_WARP_BITSHIFT   6

@@ -10,7 +10,8 @@
 /archive/*
 !/archive/README.md
 !/archive/CONFIG_MAP.md
-/experiments/results/
+/experiments/lab/results/
+/experiments/thesis/results/
 
 build/
 __pycache__/

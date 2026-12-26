@@ -1,7 +1,7 @@
 # Old solver configs → generated configs
 
 Every solver JSON that existed before the reorganization (Dec 2026), and its
-counterpart in `experiments/configs/` under the name grammar of
+counterpart in `experiments/lab/configs/` under the name grammar of
 `make-configs.sh`. The old files are kept next to their results in this
 archive, and in the first commit of the opm-syssolver repo (bcb46ef).
 
@@ -16,9 +16,9 @@ archive, and in the first commit of the opm-syssolver repo (bcb46ef).
   solves preconditioned with `paroverilu0`, which the BiCGStab/GMRES + ILU0
   well solve replaces.
 
-Only the configs named in an `experiments/*/*/experiment.conf` are actually
+Only the configs named in an `experiments/lab/*/*/experiment.conf` are actually
 generated; the names in this table that no experiment uses can be generated on
-demand with `experiments/configs/make-configs.sh <name>`.
+demand with `experiments/lab/configs/make-configs.sh <name>`.
 
 Two systematic changes:
 - Hypre configs no longer set `use_gpu`. It then follows the accelerator, which

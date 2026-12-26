@@ -1,0 +1,34 @@
+From 5ad8d4e9533deaf1145c2620c1c742b450c226c4 Mon Sep 17 00:00:00 2001
+From: Vomartins <vm.omartins@outlook.com>
+Date: Sun, 6 Dec 2026 14:37:40 +0100
+Subject: [PATCH] FindHYPRE: keep the HYPRE_DIR hint when the CONFIG search
+ fails
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ cmake/Modules/FindHYPRE.cmake | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/cmake/Modules/FindHYPRE.cmake b/cmake/Modules/FindHYPRE.cmake
+index 6eca843ce..ae6ba9d87 100644
+--- a/cmake/Modules/FindHYPRE.cmake
++++ b/cmake/Modules/FindHYPRE.cmake
+@@ -7,9 +7,15 @@
+ #  HYPRE_USING_CUDA   - True if HYPRE was built with CUDA support
+ #  HYPRE_USING_HIP    - True if HYPRE was built with HIP support
+ 
++# Save the user-supplied hint before find_package(CONFIG) clobbers it.
++set(_HYPRE_DIR_HINT "${HYPRE_DIR}")
++
+ find_package(HYPRE CONFIG QUIET)
+ 
+ if(NOT TARGET HYPRE::HYPRE)
++  # Restore the hint that find_package(CONFIG) may have overwritten.
++  set(HYPRE_DIR "${_HYPRE_DIR_HINT}" CACHE PATH
++      "Root directory of HYPRE installation" FORCE)
+   # Look for the header files
+   find_path(HYPRE_INCLUDE_DIRS
+     NAMES HYPRE.h
+-- 
+2.43.0
+

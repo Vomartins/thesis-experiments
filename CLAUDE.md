@@ -16,7 +16,8 @@ opm-common/ opm-grid/ opm-simulators/   experiment stack; opm-simulators on dev/
 pr/opm-simulators*        git worktrees of opm-simulators for upstream PR branches (PR work only)
 pr/notes/                 PR description drafts and build logs
 install/hypre-w32*        patched Hypre builds (wave32; -nounified is the one linked)
-experiments/              all experiments: configs, runner, tools, validation/, benchmark/, results/
+experiments/lab/          ongoing work: configs, runner, tools, validation/, benchmark/, paper/, results/
+experiments/thesis/       experiments in the thesis, frozen copy of what they need (same layout)
 archive/                  pre-Dec-2026 results (pruned) + README.md and CONFIG_MAP.md
 docs/                     porting_to_gpu.md (GPU porting rules, must follow), CONTRIBUTING.md
 claude-docs/              LaTeX write-ups
@@ -44,23 +45,23 @@ ctest -R <test_name>     # use ctest: some tests read JSON fixtures from the tes
 
 ## Running Simulations
 
-Use the experiment runner (see `experiments/README.md` for the methodology):
+Use the experiment runner (`experiments/README.md`: lab vs thesis and how to move an experiment; `experiments/lab/README.md`: the methodology). New work goes in `lab/`; change `thesis/` only to add a finished experiment or fix a bug:
 
 ```bash
-cd experiments
+cd experiments/lab                # or experiments/thesis
 ./run.sh validation/cpu_gpu
 ./run.sh benchmark/well_solver "x20"      # filter cases
 DRY_RUN=1 ./run.sh benchmark/outer_solver
 configs/make-configs.sh --all             # after editing an experiment.conf
 ```
 
-Configs are generated from their names, e.g. `syscpr_dilu_hypre_cr_gmres40`. The grammar is at the top of `experiments/configs/make-configs.sh`; never hand-edit a config JSON. Common defaults: tol 0.005, GMRES(40), dilu smoother, umfpack well solve.
+Configs are generated from their names, e.g. `syscpr_dilu_hypre_cr_gmres40`. The grammar is at the top of `experiments/lab/configs/make-configs.sh`; never hand-edit a config JSON. Common defaults: tol 0.005, GMRES(40), dilu smoother, umfpack well solve.
 
 Direct use:
 ```bash
 ./opm-simulators/build/bin/flow_blackoil <DECK.DATA> --linear-solver=system_cpr \
     --linear-solver-accelerator=cpu|gpu --matrix-add-well-contributions=false
-./opm-simulators/build/bin/flow_blackoil <DECK.DATA> --linear-solver=experiments/configs/<name>.json ...
+./opm-simulators/build/bin/flow_blackoil <DECK.DATA> --linear-solver=experiments/lab/configs/<name>.json ...
 ```
 
 The system solver is selected by `--linear-solver` alone (`--use-system-solver` was removed upstream). Only the 3-equation black-oil model is supported.
