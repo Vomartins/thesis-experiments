@@ -27,7 +27,7 @@
         "add_wells": "false",
         "weight_type": "trueimpes",
         "pre_smooth": "0",
-        "post_smooth": "1",
+        "post_smooth": "0",
         "finesmoother": {
           "type": "paroverilu0",
           "relaxation": "1"
