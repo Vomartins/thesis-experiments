@@ -19,12 +19,14 @@ steps, and different step sequences give different backward-Euler solutions
 (see validation/solution). The experiment therefore pins the time steps, as
 validation/solution does.
 
-**Fixed.** `syscpr_paroverilu0_hypre_umfpack_gmres40`: paroverilu0 reservoir
-smoother and CPR fine smoother, Hypre BoomerAMG coarse solve on the
-accelerator's device, UMFPACK well solve (on the host on both backends),
-GMRES(40), tol 0.005; no leading well solve (stage0) and one merged well
-solve (no perwell). `--matrix-add-well-contributions=false`; ECL output on
-(the summary files are what is compared).
+**Fixed.** `syscpr_paroverilu0_hypre_umfpack_gmres40_ps0`: paroverilu0
+reservoir smoother, Hypre BoomerAMG coarse solve on the accelerator's device,
+UMFPACK well solve (on the host on both backends), GMRES(40), tol 0.005; no
+leading well solve (stage0) and one merged well solve (no perwell).
+`--matrix-add-well-contributions=false`; ECL output on (the summary files are
+what is compared).
+- One smoothing step per application: no post-smoother in the CPR pressure
+  stage (`ps0`), as in validation/solution, whose README explains why.
 - Smoother: on the GPU, paroverilu0 is OPM's `OpmGpuILU0` (registered under
   that name by pr/gpu-paroverilu0, in dev/system-cpr since 209cc6edc). On one
   process the CPU's paroverilu0 is ILU(0) in the natural row order with
@@ -68,7 +70,9 @@ rounds:
 msw1 (77 steps) is the union of round 1: both backends failed the same step
 of the first list (76 steps). norne (362) is the steps of round 2: in round 1
 the CPU and the GPU failed different steps of the first list (348), and their
-union (355) needed step 3. Calibration runs, with the reasons for each list:
+union (355) needed step 3. The calibration runs had `post_smooth` 1; with
+`ps0` every run still takes the lists' steps.
+Calibration runs, with the reasons for each list:
 `results/validation/cpu_gpu_calibration/20261223` (NOTE.txt); they also ran
 spe1, nowells and shutall, which took their reference runs' steps. ml8s1 (87)
 and x20 (34) use validation/solution's lists unchanged, not calibrated for
@@ -95,26 +99,48 @@ Plots in `<deck>/compare_cpu_gpu_<config>/`.
 **Pass.** Every run exits 0; the GPU run takes the CPU run's time steps
 (otherwise the comparison is invalid); every cumulative difference at the
 last report step, and every pressure difference at every report step, is
-within 0.001%. The summary files store single precision, so about 1e-5% is
-the smallest visible difference. On norne and msw1, the calibration runs on
-the final lists (round 3) measured at most 6.9e-6% for the cumulatives at the
-last report step (4.2e-5% over all report steps, msw1 well A1H) and 1.2e-5%
-for the pressures.
+within 0.001%, the threshold of validation/solution (its README says how it
+was chosen). The summary files store single precision: one unit in the last
+place (ulp) is 6e-6 to 1.2e-5% of a value. A field cumulative or `FPR`
+therefore differs by 0 or by at least 6e-6%; a well's difference, divided by
+the field cumulative, can be smaller. On norne and msw1, the calibration runs
+on the final lists (round 3) measured at most 7.0e-6% for the cumulatives at
+the last report step (4.2e-5% over all report steps, msw1 well A1H) and
+1.2e-5% for the pressures.
 
-**Observed on dev/system-cpr@209cc6edc (run 20261223_162625, main@2888c63).**
-Pass. Every run took its deck's committed steps (362 norne, 77 msw1, 87 ml8s1,
-34 x20) without a failed step. Largest difference, GPU vs CPU: cumulatives
-(field and wells) at the last report step and over all report steps, and
-`FPR` over all report steps:
-- norne: 8.6e-6%, 1.8e-5%, 1.2e-5%;
-- msw1: 6.9e-6%, 4.2e-5% (well A1H), 5.9e-6%;
-- ml8s1: 6.7e-6%, 1.1e-5%, 0;
-- x20: 6.2e-6%, 1.1e-5%, 0.
+**Observed on dev/system-cpr@209cc6edc (run 20261226_131743, main@09c53cb with
+the `ps0` change).** Pass. Every run took its deck's committed steps (362
+norne, 77 msw1, 87 ml8s1, 34 x20) without a failed step. Largest difference,
+GPU vs CPU: cumulatives (field and wells) at the last report step and over all
+report steps, and `FPR` over all report steps:
+- norne: 6.2e-5% (well E-1H), 1.9e-4% (well E-1H), 5.7e-5%;
+- msw1: 2.7e-6%, 4.1e-5%, 6.3e-6%;
+- ml8s1: 1.3e-5%, 1.7e-5%, 1.1e-5%;
+- x20: 3.1e-5%, 3.4e-5%, 9.8e-6%.
 
-Linear iterations differ by 0.2-1.1% on msw1, ml8s1 and norne, and by 7% on
-x20 (2316 CPU, 2158 GPU): the Hypre hierarchies differ, the solution does not.
+The final differences are 1 (msw1), 2 (ml8s1), 5 (x20) and 29 ulps (norne) of
+the vector they come from. The norne one arises mostly in one step (day 2224
+to 2227), which the CPU run converged in 3 Newton iterations and the GPU run in
+4: Newton stopped at different points within the tolerance, and the
+cumulative keeps the offset. The CPU run is the odd one out: both runs of
+20261223_162625 also took 4 iterations there, and the GPU run agrees with them
+within 1.7e-5%. On x20, too, the GPU run agrees with those runs (within
+6.2e-6%) better than the CPU run does (2.5e-5%).
+
+The values are computed from the stored single-precision numbers; `post()`
+uses the `summary` tool's 9-digit decimals and can print a one-ulp difference
+up to about 10% off.
+
+Linear iterations, GPU against CPU: 0.0% on norne (13,751 both), -1.9% on
+msw1, +1.0% on ml8s1, -1.7% on x20. The Hypre hierarchies differ, the solution
+does not.
 
 **Previous versions.**
+- Until 26 Dec 2026: the same experiment with `post_smooth` 1, so System-CPR
+  smoothed twice per application. Passed in run 20261223_162625: final
+  differences at most 8.6e-6% (one ulp on every deck), 4.2e-5% over all report
+  steps, `FPR` 1.2e-5%; linear iterations 0.2-1.1% apart on msw1, ml8s1 and
+  norne, 7% on x20. Write-up: `claude-docs/cpu_gpu_validation_2312.tex`.
 - Until 23 Dec 2026: dilu smoother, ilu0 coarse solve (no AMG on both
   backends), UMFPACK, with and without stage0 and perwell; adaptive time
   steps, default tolerances; decks spe1, nowells (no wells at all), shutall
