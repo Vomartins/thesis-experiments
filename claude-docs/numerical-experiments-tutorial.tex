@@ -31,15 +31,17 @@
 
 \title{Numerical Experiments with System CPR:\\A Tutorial for Reproducing Campaigns,\\Validations and Benchmarks}
 \author{OPM System Solver --- \texttt{opm-syssolver}}
-\date{December 2026}
+\date{26 December 2026}
 
 \begin{document}
 \maketitle
 \begin{center}
 \small\itshape
 This document was written by Claude (Anthropic) from the \texttt{opm-syssolver} code base
-as of December 2026 (\texttt{experiments/} after the reorganization of 6 December 2026).
-Commands are given relative to the opm-syssolver root unless stated otherwise.
+as of 26 December 2026, after \texttt{experiments/} was split into \texttt{lab} and
+\texttt{thesis}. Commands start in the opm-syssolver root unless they begin with
+\texttt{./run.sh}, \texttt{configs/} or \texttt{tools/}: those run inside
+\path{experiments/lab} or \path{experiments/thesis}.
 \end{center}
 \tableofcontents
 
@@ -52,14 +54,17 @@ All numerical experiments on the full system solver with the System CPR precondi
 \item one \textbf{source stack} (opm-common, opm-grid, opm-simulators on branch
   \texttt{dev/system-cpr}), built by \path{build.sh};
 \item one \textbf{config library}: solver JSON files generated from their names by
-  \path{experiments/configs/make-configs.sh};
-\item one \textbf{runner}, \path{experiments/run.sh}, which runs every case of an experiment
+  \path{configs/make-configs.sh};
+\item one \textbf{runner}, \path{run.sh}, which runs every case of an experiment
   and records its provenance;
 \item \textbf{experiments} defined as data (\path{experiment.conf} + \path{README.md}),
   grouped into \emph{validations} (does the code compute the right thing?) and
   \emph{benchmarks} (what does it cost?);
 \item \textbf{tools} that summarize, compare, plot and tabulate the results.
 \end{enumerate}
+The pipeline exists twice, in \path{experiments/lab} (ongoing work) and in
+\path{experiments/thesis} (finished experiments of the thesis); Section~\ref{sec:folders}
+explains the split.
 
 The tutorial walks through the pipeline in the order you use it: prepare the stack
 (Section~\ref{sec:stack}), understand configs and decks (Sections~\ref{sec:configs}
@@ -67,13 +72,15 @@ and~\ref{sec:decks}), run one experiment (Section~\ref{sec:run}), run each valid
 benchmark (Sections~\ref{sec:validations} and~\ref{sec:benchmarks}), run a whole campaign
 (Section~\ref{sec:campaign}), post-process (Section~\ref{sec:post}), and reproduce a past
 run exactly (Section~\ref{sec:reproduce}). Section~\ref{sec:add} shows how to add a new
-experiment and Section~\ref{sec:trouble} lists the usual problems.
+experiment, Section~\ref{sec:move} how to move a finished one to the thesis, and Section~\ref{sec:trouble} lists the usual problems.
 
 The methodology itself (why the rules are what they are) is in
-\path{experiments/README.md}; every experiment has its own \path{README.md} with the
+\path{experiments/lab/README.md}; every experiment has its own \path{README.md} with the
 question, the hypothesis, the fixed and varied axes and the pass criterion or the reported
-quantities. The results of the December 2026 campaign are in
-\path{claude-docs/benchmarks-december-26.tex}.
+quantities. Results are in \path{claude-docs/}: the validations in
+\path{solution_validation_convergence_check_2512.tex} and
+\path{cpu_gpu_validation_2612.tex}, the December 2026 benchmarks in
+\path{benchmarks-december-26.tex}, and an overview in \path{claude-docs-main-topics.tex}.
 
 % ======================================================================
 \section{Prerequisites and layout}\label{sec:prereq}
@@ -87,7 +94,10 @@ quantities. The results of the December 2026 campaign are in
   gfx1100 and must not be used.
 \item The OPM test decks: a checkout of opm-tests in \path{~/Dev/opm-tests}, i.e.\ next to
   the opm-syssolver directory (the multilateral decks include files through relative
-  symlinks \path{experiments/decks/sector01 -> ../../../opm-tests/sector01}).
+  symlinks in \path{decks/}, such as \path{sector01}, which points to
+  \path{../../../../opm-tests/sector01}).
+  The deck of x20 (\path{sector01x20/}, 480\,MB) is not in upstream opm-tests: copy it from
+  the reference machine and check it with \path{experiments/thesis/stack/decks.sha256}.
 \item Python~3 with numpy and matplotlib; \texttt{jq} (config generator); \texttt{pdflatex}
   (only for the LaTeX report).
 \end{itemize}
@@ -98,17 +108,44 @@ opm-syssolver/                 git repo: build script, experiments, docs
   opm-common/ opm-grid/ opm-simulators/   the stack (separate git repos, git-ignored)
   install/hypre-w32-nounified/ patched Hypre
   experiments/
-    run.sh                     the runner
-    decks.conf  decks/         deck aliases and our own decks
-    configs/                   make-configs.sh, base/, generated *.json
-    tools/                     summarize.py compare_summary.py plot.py
-                               convergence.py campaign_report.py
-    validation/<name>/         experiment.conf + README.md
-    benchmark/<name>/          experiment.conf + README.md
-    results/                   output (git-ignored)
+    README.md                  lab vs thesis, how to move an experiment
+    lab/                       ongoing work
+      README.md                the methodology
+      run.sh                   the runner
+      decks.conf  decks/       deck aliases and our own decks
+      configs/                 make-configs.sh, base/, generated *.json
+      tools/                   summarize.py compare_summary.py timesteps.py
+                               plot.py convergence.py campaign_report.py ...
+      validation/<name>/       experiment.conf + README.md (+ timesteps/)
+      benchmark/<name>/        experiment.conf + README.md
+      paper/<name>/            runs for the System-CPRW paper
+      results/                 output (git-ignored)
+    thesis/                    finished experiments, same layout
+      stack/                   patches, Hypre build script, deck checksums
   archive/                     results from before Dec 2026
   claude-docs/                 LaTeX write-ups (this file)
 \end{lstlisting}
+
+\subsection{lab and thesis}\label{sec:folders}
+
+\noindent\begin{tabularx}{\linewidth}{@{}l>{\hsize=0.85\hsize}Y>{\hsize=1.15\hsize}Y@{}}
+\toprule
+ & \path{experiments/lab} & \path{experiments/thesis} \\
+\midrule
+Purpose & all new and unfinished work & experiments that are in the thesis, with
+  everything needed to reproduce them \\
+Experiments & \texttt{validation/cpu\_gpu}, \texttt{validation/well\_solve},
+  \texttt{benchmark/*}, \texttt{paper/*} & \texttt{validation/solution},
+  \path{validation/solution_default_tol} \\
+Configs, decks, tools & the full set & only what its experiments use \\
+\bottomrule
+\end{tabularx}
+
+\medskip
+Both have their own \texttt{run.sh}, config generator, tools and decks, and write to their
+own \path{results/}. This is deliberate: a change in \texttt{lab} cannot change a thesis
+experiment. A bug fix has to be made in both. An experiment is run from the folder it is in;
+\texttt{run.sh} of the other folder does not find it.
 
 % ======================================================================
 \section{The source stack}\label{sec:stack}
@@ -120,9 +157,12 @@ opm-syssolver/                 git repo: build script, experiments, docs
 Repository & State used for experiments \\
 \midrule
 opm-simulators & branch \texttt{dev/system-cpr}: \texttt{pr/gpu-system-solver} merged with
-  \texttt{pr/system-cpr-per-well-solve}, \texttt{pr/gpu-system-well-solve} and
-  \texttt{pr/system-cpr-stage0}. Every JSON option is available in this one binary. \\
-opm-common & local branch \texttt{syssolver} (upstream + FindHYPRE.cmake hint fix) \\
+  \texttt{pr/system-cpr-per-well-solve}, \texttt{pr/gpu-system-well-solve},
+  \texttt{pr/system-cpr-stage0}, \texttt{pr/system-cpr-reuse-setup} (AMG reuse fix, 12
+  December) and \texttt{pr/gpu-paroverilu0} (\texttt{paroverilu0} on the GPU, 23 December).
+  Now at \texttt{209cc6edc}, pushed to the fork \path{Vomartins/opm-simulators}. Every JSON option is available in this one binary. \\
+opm-common & local branch \texttt{syssolver} (upstream \texttt{872f59950} + a FindHYPRE.cmake
+  fix; the patch is \path{experiments/thesis/stack/opm-common-findhypre.patch}) \\
 opm-grid & detached at \texttt{4536a120} \\
 \bottomrule
 \end{tabularx}
@@ -150,7 +190,7 @@ grep CMAKE_BUILD_TYPE opm-simulators/build/CMakeCache.txt   # Release
 
 The runner records both in every run; a benchmark must use a Release build.
 
-The validation \texttt{solution} also needs opm-common's \texttt{summary} tool,
+The validations \texttt{solution} and \texttt{cpu\_gpu} also need opm-common's \texttt{summary} tool,
 \path{opm-common/build/bin/summary}, which the default build produces.
 
 \subsection{Unit tests (optional)}
@@ -167,7 +207,7 @@ the test directory.
 \section{Solver configurations}\label{sec:configs}
 
 A configuration is a linear-solver JSON file passed to flow with
-\path{--linear-solver=<file>}. All configurations live in \path{experiments/configs/} and are
+\path{--linear-solver=<file>}. All configurations live in \path{configs/} (of \texttt{lab} or \texttt{thesis}) and are
 \emph{generated from their names}; the name encodes every setting that differs from the
 base file, so the same name always means the same content. Never edit a JSON file by hand.
 
@@ -175,8 +215,13 @@ base file, so the same name always means the same content. Never edit a JSON fil
 
 \begin{lstlisting}
 syscpr_<smoother>_<coarse>_<well>_<outer>[_<flag>...]
+cpr_<smoother>_<coarse>_<outer>[_<flag>...]
 cprw_<smoother>_<coarse>_<outer>[_<flag>...]
 \end{lstlisting}
+
+\texttt{syscpr} is the full system with the wells kept; \texttt{cpr} and \texttt{cprw} are the
+Schur-reduced system, \texttt{cprw} with the wells in the pressure stage.
+
 
 \noindent\begin{tabularx}{\linewidth}{lY}
 \toprule
@@ -192,7 +237,8 @@ well & \texttt{umfpack} (direct, host); \texttt{cr} (block cyclic reduction, GPU
 outer & \texttt{gmres<N>}, \texttt{fgmres<N>}, \texttt{bicgstab<N>}: maxiter $N$
   (= restart for (F)GMRES), tol 0.005 \\
 flags & \texttt{ps0} (CPR post\_smooth = 0); \texttt{addwells} (pressure stage on reservoir +
-  wells); \texttt{rowsum} (well\_coarse\_diagonal = row\_sum); \texttt{stage0} (leading well
+  wells: System-CPRW); \texttt{rowsum}, \texttt{autodiag} (well\_coarse\_diagonal = row\_sum,
+  auto); \texttt{ident} (identity row for pressure-controlled wells); \texttt{stage0} (leading well
   solve); \texttt{perwell} (one well solver per well); \texttt{v2} (outer verbosity 2,
   residual history in the log); \texttt{tol<x>} (outer tolerance $x$, e.g.\
   \texttt{tol1e-6}) \\
@@ -203,15 +249,31 @@ flags & \texttt{ps0} (CPR post\_smooth = 0); \texttt{addwells} (pressure stage o
 Examples: \path{syscpr_dilu_hypre_umfpack_gmres40} (the reference System CPR
 configuration), \path{syscpr_dilu_hypre_cr_gmres40} (GPU well solve by cyclic
 reduction), \path{cprw_paroverilu0_amg_gmres40} (OPM's default CPRW with GMRES(40)).
+The names \texttt{paper\_*} are the System-CPRW paper's own files; their grammar is at the
+top of \path{configs/make-configs.sh}.
+
+\paragraph{Comparing like with like.} To compare System-CPR with CPR, or System-CPRW with
+CPRW, use the same smoother, coarse and outer solver, and
+\begin{itemize}
+\item \texttt{ps0} for System-CPR: its reservoir smoother is already CPR's post-smoother;
+  without \texttt{ps0} it smooths twice per application and CPR once;
+\item \texttt{addwells\_autodiag\_ident} for System-CPRW, which gives CPRW's well pressure
+  equations. Its pressure stage has no smoother, so it needs no \texttt{ps0}.
+\end{itemize}
+The December benchmarks compare Hypre and DILU configurations, mostly without \texttt{ps0},
+with CPRW (Dune AMG, \texttt{paroverilu0}); their differences are not due to the formulation
+alone.
+
 Common defaults, unless the name says otherwise: tol 0.005, GMRES(40), DILU smoother,
 UMFPACK well solve; Hypre's \texttt{use\_gpu} follows \path{--linear-solver-accelerator}.
 
 \subsection{Generating and checking}
 
 \begin{lstlisting}
-cd experiments
+cd experiments/lab
 configs/make-configs.sh syscpr_dilu_hypre_loopilu0m5_gmres40   # one config
-configs/make-configs.sh --all     # every config named in any experiment.conf,
+configs/make-configs.sh --all     # every config named in an experiment.conf
+                                  # of this folder (lab or thesis);
                                   # unreferenced ones are removed
 configs/make-configs.sh --check   # fails on stale, unreferenced or duplicate configs
 \end{lstlisting}
@@ -225,7 +287,7 @@ quick look at one configuration outside an experiment, generate it, run flow by 
 
 \begin{lstlisting}
 ./opm-simulators/build/bin/flow_blackoil ~/Dev/opm-tests/spe1/SPE1CASE1.DATA \
-    --linear-solver=experiments/configs/syscpr_dilu_hypre_loopilu0m5_gmres40.json \
+    --linear-solver=experiments/lab/configs/syscpr_dilu_hypre_loopilu0m5_gmres40.json \
     --linear-solver-accelerator=gpu --matrix-add-well-contributions=false \
     --output-dir=/tmp/spe1_test
 \end{lstlisting}
@@ -242,14 +304,17 @@ exclude them with \texttt{skip()} (Section~\ref{sec:run}):
 \item \texttt{fgmres} has no GPU operator version;
 \item \texttt{cr} runs on the GPU only; \texttt{perwell} with a device well solve
   (anything but \texttt{umfpack}) is rejected on the GPU;
-\item Dune AMG (\texttt{amg}), \texttt{addwells} and CPRW have no GPU path.
+\item Dune AMG (\texttt{amg}), \texttt{addwells} and CPRW have no GPU path;
+\item the GPU smoother \texttt{ilu0} does not pivot and stops on norne with a zero pivot: use
+  \texttt{paroverilu0} (the same ILU(0) on both backends) or \texttt{dilu}.
 \end{itemize}
 
 % ======================================================================
 \section{Decks}\label{sec:decks}
 
-Experiments refer to decks by alias. \path{experiments/decks.conf} maps aliases to files in
-opm-tests (\texttt{TESTS}, default \path{~/Dev/opm-tests}) or in \path{experiments/decks/}.
+Experiments refer to decks by alias. \path{decks.conf} maps aliases to files in
+opm-tests (\texttt{TESTS}, default \path{~/Dev/opm-tests}) or in \path{decks/}. The table is
+for \texttt{lab}; \texttt{thesis} knows only norne, msw1, ml8s1 and x20.
 
 \noindent\begin{tabularx}{\linewidth}{lY}
 \toprule
@@ -260,6 +325,7 @@ Alias & Deck \\
 \texttt{msw1} & SECTOR01 with two long single-branch multisegment wells \\
 \texttt{x20} & SECTOR01X20 (281\,080 cells), MSW \\
 \texttt{msw3d} & MSW-3D \\
+\texttt{spe9}, \texttt{spe9cum} & SPE9; the same with cumulative summary vectors \\
 \texttt{norne}, \texttt{norne1a} \ldots\ \texttt{norne3a} & Norne, and its MSW variants \\
 \texttt{ml8s2}, \texttt{ml8s1}, \texttt{x20ml8*} & SECTOR01(X20) with 8 fishbone multilateral
   MSWs (branched wells), from ElyesAhmed/msw-models@d1464ed, see
@@ -277,7 +343,7 @@ an experiment exists before starting.
 \subsection{The command}
 
 \begin{lstlisting}
-cd experiments
+cd experiments/lab          # or experiments/thesis
 ./run.sh <group>/<experiment> [filter]
 
 ./run.sh validation/cpu_gpu                      # every case
@@ -303,7 +369,8 @@ Variable & Meaning \\
 \texttt{ACCS=(\ldots)} & \texttt{cpu} and/or \texttt{gpu} (default \texttt{cpu}) \\
 \texttt{REPEATS=N} & runs per case (default 1); repeats are interleaved: all cases once,
   then all again \\
-\texttt{JOBS=N} & concurrent runs (default 1); 1 whenever timing matters \\
+\texttt{JOBS=N} & concurrent runs (default 1); 1 whenever timing matters, never more than 4:
+  every flow process holds a GPU context, also on the CPU, and 24 concurrent runs hung \\
 \texttt{FLOW\_OPTS=(\ldots)} & extra or overriding flow options \\
 \texttt{COMPARE} & \texttt{acc}: CPU and GPU runs of a config must agree;
   \texttt{config}: all configs of a deck and accelerator must agree \\
@@ -313,6 +380,8 @@ Variable & Meaning \\
 \texttt{skip()} & \texttt{skip <deck> <config> <acc>} returns 0 for cases that cannot run \\
 \texttt{post()} & \texttt{post <run dir>}, called after the summary; nonzero fails the
   experiment \\
+\texttt{flow\_opts()} & \texttt{flow\_opts <deck> <config> <acc>} prints options of one case,
+  one per line, e.g.\ the time-step file of the deck \\
 \bottomrule
 \end{tabularx}
 
@@ -340,7 +409,8 @@ Variable & Effect \\
 
 \subsection{Flow options}
 
-Every run gets these options unless \texttt{FLOW\_OPTS} overrides them:
+Every run gets these options unless \texttt{FLOW\_OPTS} or \texttt{flow\_opts()} overrides them
+(\path{flow-defaults.txt} lists flow's own defaults):
 
 \begin{lstlisting}
 --matrix-add-well-contributions=false
@@ -386,53 +456,110 @@ At the end, \texttt{run.sh} prints the summary table, the comparison verdict and
 % ======================================================================
 \section{The validations}\label{sec:validations}
 
-Validations establish that the code computes the right thing. Run all four after every
-change to the stack and before any benchmark. They run 4 cases at a time
-(\texttt{JOBS=4}); their timings are not used. Durations are those of the December 2026
-campaign on the reference machine.
+Validations establish that the code computes the right thing. Run them after every change to
+the stack and before any benchmark. They run 4 cases at a time (\texttt{JOBS=4}); their
+timings are not used. Times are elapsed times on the reference machine.
 
-\noindent\begin{tabularx}{\linewidth}{lrrY}
+\noindent\begin{tabularx}{\linewidth}{llrrY}
 \toprule
-Validation & Runs & Time & Pass criterion \\
+Validation & Folder & Runs & Time & Pass criterion \\
 \midrule
-\texttt{cpu\_gpu} & 30 & 28 min & CPU and GPU iterations within 5\,\% \\
-\texttt{cpu\_gpu\_hypre} & 4 & 5 min & within 10\,\% \\
-\texttt{well\_solve} & 55 & 22 min & all variants within 5\,\% on 4 decks; shutall exits 0 \\
-\texttt{solution} & 8 & 5 min & final cumulatives within 0.1\,\% of CPRW \\
+\texttt{solution} & \texttt{thesis} & 32 & 54 min & same time steps; final cumulatives within
+  0.001\,\% of the Schur-reduced counterpart \\
+\texttt{cpu\_gpu} & \texttt{lab} & 8 & 13 min & same time steps; final cumulatives, and the
+  pressures at every report step, within 0.001\,\% of the CPU run \\
+\texttt{well\_solve} & \texttt{lab} & 55 & 23 min & iterations of all variants within 5\,\% on 4
+  decks; shutall exits 0 \\
 \bottomrule
 \end{tabularx}
 
-\subsection{cpu\_gpu: the GPU backend equals the CPU backend}
+\medskip
+\texttt{solution\_default\_tol} (\texttt{thesis}, 32 runs, 34 min) is not a validation of its
+own; it repeats \texttt{solution} with OPM's default tolerances for the write-up.
+The earlier \texttt{cpu\_gpu} (iteration counts, ILU0 coarse solve) and
+\texttt{cpu\_gpu\_hypre} of 6 December are replaced by today's \texttt{cpu\_gpu}.
+
+\subsection{Pinned time steps}\label{sec:pinned}
+
+\texttt{solution} and \texttt{cpu\_gpu} compare solutions, and two runs solve the same
+discrete problem only on the same time steps. OPM's adaptive steps depend on the Newton
+iterations, hence on the linear solver, so with them the comparison measures a
+time-discretization error (up to 0.33\,\%). Both experiments therefore use
+\begin{itemize}
+\item \texttt{--time-step-control=hardcoded} with one list of step end times per deck,
+  \path{timesteps/<deck>.txt};
+\item \texttt{--newton-max-iterations=100}, because a step that fails is cut and the run leaves
+  the list;
+\item Newton and well tolerances 100 times tighter than OPM's defaults, with nothing relaxed;
+\item \texttt{--maximum-number-of-well-switches=99}: OPM otherwise freezes a well's control at a
+  point that depends on the Newton path.
+\end{itemize}
+
+\paragraph{Making or refining a list.} The list must be one on which every configuration
+converges every step. If \texttt{compare\_summary.py} reports different time steps after a
+change of the stack:
+\begin{lstlisting}
+python3 tools/timesteps.py <run dir of every config on this deck>... > /tmp/<deck>.txt
+mv /tmp/<deck>.txt validation/<name>/timesteps/<deck>.txt      # then run again
+\end{lstlisting}
+The tool writes the union of the accepted steps. Repeat until no run fails a step. If the runs
+then still take unlisted steps (OPM caps a step at 3 times the previous one), make their
+accepted steps the list. Write to a temporary file first: the runs must not read a
+half-written list.
+
+\subsection{solution: the full-space formulation does not change the solution}
 
 \begin{lstlisting}
+cd experiments/thesis
+./run.sh validation/solution
+./run.sh validation/solution_default_tol     # companion, for the write-up
+\end{lstlisting}
+
+Decks norne, msw1, ml8s1, x20; CPU; \texttt{paroverilu0}, Dune AMG and GMRES(40) everywhere.
+System-CPR (\texttt{ps0}) is compared with CPR and System-CPRW with CPRW, each with UMFPACK, 3
+and 10 ILU0 sweeps as well solve. The \texttt{post()} hook runs
+\begin{lstlisting}
+python3 tools/compare_summary.py <run dir> --tol 0.001 --same-steps \
+    --pair 'cpr_paroverilu0_amg_gmres40=syscpr_*_gmres40_ps0' \
+    --pair 'cprw_paroverilu0_amg_gmres40=syscpr_*_addwells_*'
+\end{lstlisting}
+Success line:
+\begin{lstlisting}
+compare summary: all cumulatives within 0.001% of the reference, on the same time steps
+\end{lstlisting}
+Run 20261225\_233217: at most $1.1\cdot10^{-5}$\,\%, one unit in the last
+place of the single-precision summary files. With the default tolerances: $4.6\cdot10^{-4}$ to
+$5.9\cdot10^{-3}$\,\%. The companion therefore ends with a failed comparison and a nonzero
+exit code; this is expected, because the 0.001\,\% criterion does not apply to it.
+
+A filter must keep the reference configs, or there is nothing to compare with:
+\texttt{"msw1"} works; \texttt{"msw1 syscpr"} runs the cases, but the comparison stops with
+\texttt{reference config \ldots\ not found}.
+
+\subsection{cpu\_gpu: the GPU backend computes the CPU's solution}
+
+\begin{lstlisting}
+cd experiments/lab
 ./run.sh validation/cpu_gpu
 \end{lstlisting}
 
-Decks spe1, nowells, shutall, norne, msw1; config
-\texttt{syscpr\_dilu\_ilu0\_umfpack\_gmres40} plain, \texttt{\_stage0} and
-\texttt{\_perwell}; CPU and GPU. The coarse solve is ILU0 because it is the only one that
-runs the same algorithm on both backends. Expected: identical counts on nowells, msw1 and
-norne (at most 0.01\,\%), rounding differences of a few per cent on the small SPE1 decks.
-Success line: \texttt{compare acc: all iteration counts agree (tol 5.0\%)}.
-
-\subsection{cpu\_gpu\_hypre: Hypre on the GPU stays close to Hypre on the CPU}
-
-\begin{lstlisting}
-./run.sh validation/cpu_gpu_hypre
-\end{lstlisting}
-
-Decks norne, msw1; config \texttt{syscpr\_dilu\_hypre\_umfpack\_gmres40}. Hypre's PMIS
-coarsening draws random numbers differently on host and device, so the hierarchies differ;
-this is a consistency check (10\,\%), not equality. December 2026: 1.8\,\%.
+The same decks; config \path{syscpr_paroverilu0_hypre_umfpack_gmres40_ps0} on the CPU and the
+GPU. \texttt{post()} runs \texttt{compare\_summary.py --tol 0.001 --same-steps --pressure
+--cpu-gpu}. Hypre builds different AMG hierarchies on host and device, so the linear iterations
+differ (up to 1.9\,\%), the solutions do not. Run 20261226\_131743: at most
+$6.2\cdot10^{-5}$\,\% (norne). GPU Hypre is not deterministic, so a GPU run may fail a step that
+converged before; refine the list then.
 
 \subsection{well\_solve: all well-solve variants agree}
 
 \begin{lstlisting}
+cd experiments/lab
 ./run.sh validation/well_solve
 \end{lstlisting}
 
 Decks spe1, nowells, shutall, msw1, norne; UMFPACK, one ILU0 application, 3 ILU0 sweeps
-(each merged and per-well) and cyclic reduction (GPU); coarse solve Hypre. The comparison
+(each merged and per-well) and cyclic reduction (GPU); coarse solve Hypre. This one compares
+iteration counts, not solutions, with adaptive time steps. The comparison
 is within one accelerator (\texttt{COMPARE=config}) and restricted to spe1, nowells, msw1
 and norne by \texttt{COMPARE\_DECKS}. shutall is a robustness deck: with about 3 linear
 iterations per Newton step, one iteration more or less changes the Newton path, so its
@@ -440,49 +567,29 @@ counts are not compared, but it must finish. Branched wells (ml8s2) are never us
 ILU0 is not exact on them. Success line:
 \texttt{compare config: all iteration counts agree on spe1, nowells, msw1, norne (tol 5.0\%)}.
 
-\subsection{solution: System CPR does not change the physics}
-
-\begin{lstlisting}
-./run.sh validation/solution
-\end{lstlisting}
-
-Decks norne2b, msw1; CPRW and three System CPR configs; CPU only; ECL output on
-(\texttt{FLOW\_OPTS=(--enable-ecl-output=true)}). The \texttt{post()} hook runs
-\begin{lstlisting}
-python3 tools/compare_summary.py <run dir> --tol 0.1
-\end{lstlisting}
-which reads the summary files with opm-common's \texttt{summary} tool and compares the
-cumulative field and well oil, water and gas production and water and gas injection with
-CPRW at every report step; a well's difference is divided by the field cumulative of the
-same quantity. It writes field-rate and cumulative-difference plots to
-\path{<deck>/compare_cpu/}. Success line:
-\texttt{compare summary: all cumulatives within 0.1\% of the reference}.
-December 2026: at most 0.05\,\%.
-
 % ======================================================================
 \section{The benchmarks}\label{sec:benchmarks}
 
-Benchmarks measure cost. They run one case at a time (\texttt{JOBS=1}) on an otherwise idle
+Benchmarks measure cost. All are in \path{experiments/lab}. They run one case at a time (\texttt{JOBS=1}) on an otherwise idle
 machine: no other simulation, build or GPU job. With \texttt{REPEATS=3}, repeats are
 interleaved and the median is reported.
 
 \noindent\begin{tabularx}{\linewidth}{lrrY}
 \toprule
-Benchmark & Runs & Time & Scope in December 2026 \\
+Benchmark & Runs & Time & Scope \\
 \midrule
 \texttt{outer\_solver} & 168 & 8.1 h & 3 repeats; msw1, ml8s2, norne, x20 \\
-\texttt{coarse\_solver} & 24 & 49 min & 1 repeat; msw1, ml8s2, norne \\
-\texttt{well\_solver} & 54 & 2.0 h & 1 repeat; msw1, ml8s2, norne \\
+\texttt{coarse\_solver} & 32 & 1.5 h & 1 repeat; msw1, ml8s2, norne, x20 \\
+\texttt{well\_solver} & 72 & 3.4 h & 1 repeat; msw1, ml8s2, norne, x20 \\
+\texttt{fishbone\_x20} & 15 & 5.3 h & 1 repeat; three x20 fishbone decks \\
 \texttt{convergence} & 8 & 1 min & 1 repeat, 4 at a time (no timings used) \\
 \bottomrule
 \end{tabularx}
 
 \medskip
-The coarse- and well-solver benchmarks were cut for time (1 repeat, no x20). To restore
-the full scope, set \texttt{REPEATS=3} and add \texttt{x20} to \texttt{DECKS} in their
-\texttt{experiment.conf}, commit, and run; expect roughly three times the time for the
-repeats, plus the x20 cases (a System CPR run on x20 takes about 6 minutes on the CPU and
-3--4 minutes on the GPU). A quick
+The coarse- and well-solver benchmarks have 1 repeat to save time; in December 2026 their x20
+cases ran separately from the other decks, and the times above are the sums. For 3 repeats,
+set \texttt{REPEATS=3} in their \texttt{experiment.conf}, commit, and run. A quick
 look with fewer repeats needs no edit: \texttt{REPEATS=1 ./run.sh benchmark/outer\_solver}.
 
 \subsection{outer\_solver}
@@ -495,8 +602,9 @@ DRY_RUN=1 ./run.sh benchmark/outer_solver | wc -l     # 168
 Outer solver (BiCGStab, GMRES, FGMRES, all with 40 iterations) $\times$ well solve
 (UMFPACK, 3 ILU0 sweeps, BiCGStab+ILU0), CPU and GPU, against CPRW with the same outer
 solver. The \texttt{skip()} rules remove the combinations flow rejects. Note that one
-BiCGStab iteration applies the preconditioner twice: compare times, not ms per iteration,
-across outer solvers.
+BiCGStab iteration applies the preconditioner twice, and that Dune truncates half iterations
+in the count (a solve that converges after its first application reports 0): compare times,
+not iterations or ms per iteration, across outer solvers.
 
 \subsection{coarse\_solver}
 
@@ -517,6 +625,15 @@ did not finish (2 of 12 report steps after 18 hours).
 UMFPACK, cyclic reduction (GPU), one ILU0 application, 3/10/20 ILU0 sweeps, per-well and
 stage~0 variants. On ml8s2 the wells are branched: ILU0 is inexact (more outer iterations)
 and cyclic reduction falls back to host UMFPACK, so those rows measure the fallback.
+
+\subsection{fishbone\_x20}
+
+\begin{lstlisting}
+./run.sh benchmark/fishbone_x20
+\end{lstlisting}
+
+SECTOR01X20 with 8 fishbone producers: Hypre (plain, \texttt{ps0}) on the GPU against Dune AMG
+with \texttt{ps0\_addwells\_rowsum} and CPRW (GMRES(40), BiCGStab(40)) on the CPU.
 
 \subsection{convergence}
 
@@ -540,7 +657,8 @@ stack. Validations come first, and the benchmarks only start if they pass.
 \item Commit everything in opm-simulators and opm-syssolver; check out the intended
   branches (Section~\ref{sec:stack}).
 \item Build Release: \texttt{./build.sh}.
-\item \texttt{cd experiments \&\& configs/make-configs.sh --check}.
+\item \texttt{configs/make-configs.sh --check} in \path{experiments/lab} and
+  \path{experiments/thesis}.
 \item Dry-run every experiment and add up the case counts.
 \item Make sure the machine is otherwise idle for the whole campaign.
 \end{enumerate}
@@ -548,30 +666,31 @@ stack. Validations come first, and the benchmarks only start if they pass.
 \subsection{The campaign script}
 
 \begin{lstlisting}
-cd experiments
 cat > /tmp/campaign.sh <<'EOF'
 #!/bin/bash
-# run from experiments/
-for e in validation/cpu_gpu validation/cpu_gpu_hypre \
-         validation/well_solve validation/solution; do
-    echo "=== $e $(date)"
-    ./run.sh "$e" || { echo "=== $e FAILED, stopping"; exit 1; }
+cd ~/Dev/opm-syssolver/experiments || exit 1
+run() { echo "=== $1/$2 $(date)"; ( cd "$1" && ./run.sh "$2" ); }
+for e in "thesis validation/solution" "lab validation/cpu_gpu" "lab validation/well_solve"; do
+    run $e || { echo "=== $e FAILED, stopping"; exit 1; }
 done
-for e in benchmark/outer_solver benchmark/coarse_solver \
-         benchmark/well_solver benchmark/convergence; do
-    echo "=== $e $(date)"
-    ./run.sh "$e"
-    echo "=== $e exit $? $(date)"
+for e in outer_solver coarse_solver well_solver fishbone_x20 convergence; do
+    run lab benchmark/$e; echo "=== $e exit $? $(date)"
 done
 EOF
-nohup bash /tmp/campaign.sh > results/campaign_$(date +%Y%m%d).log 2>&1 &
+systemd-run --user --unit=campaign bash -c \
+    'bash /tmp/campaign.sh > ~/Dev/opm-syssolver/experiments/lab/results/campaign.log 2>&1'
+systemctl --user is-active campaign      # still running?
 \end{lstlisting}
 
-The log goes to \path{results/}, which git ignores. Each \texttt{run.sh} prints one
+Start it with \texttt{systemd-run}, not from the terminal: a run started in an SSH session was
+killed when the session closed. Without lingering
+(\texttt{loginctl enable-linger}), one login session must stay open even so.
+
+The log goes to \path{lab/results/}, which git ignores. Each \texttt{run.sh} prints one
 \texttt{>> <deck> <config> <acc> r<k>: exit <rc>} line per case: follow progress with
 \texttt{tail -f}, and read the summaries without them with
-\texttt{grep -v '\^{}>> ' results/campaign\_*.log}. With the December 2026 scope the campaign takes about 12 hours
-(1 h validations, 8.1 h outer solver, 3 h the other benchmarks).
+\texttt{grep -v '\^{}>> ' lab/results/campaign.log}. The campaign takes about 20 hours
+(1.5 h validations, 8.1 h outer solver, 5.3 h x20 fishbone decks, 5 h the other benchmarks).
 
 \subsection{Rules while a campaign runs}
 
@@ -583,8 +702,8 @@ The log goes to \path{results/}, which git ignores. Each \texttt{run.sh} prints 
   conf of a later experiment is fine, but commit before that experiment starts: each
   \texttt{run.sh} checks for uncommitted changes at its start, and a chain stops there.
 \item Do not rebuild flow during a campaign; all experiments must use one binary.
-\item To stop a campaign, kill the campaign script, the running \texttt{run.sh} and its
-  \texttt{flow\_blackoil} processes. A stopped run directory has no \texttt{summary.csv};
+\item To stop a campaign, \texttt{systemctl --user stop campaign}; it also ends the running
+  \texttt{run.sh} and its \texttt{flow\_blackoil} processes. A stopped run directory has no \texttt{summary.csv};
   \texttt{python3 tools/summarize.py <run dir>} still summarizes the finished cases.
 \end{itemize}
 
@@ -605,7 +724,8 @@ GPU run carries a spread of 1--3\,\% with GMRES and up to 12\,\% with BiCGStab.
 % ======================================================================
 \section{Post-processing}\label{sec:post}
 
-All tools are in \path{experiments/tools/} and take a run directory.
+The tools are in \path{tools/} and take a run directory. \texttt{thesis} has only
+\texttt{summarize.py}, \texttt{compare\_summary.py} and \texttt{timesteps.py}.
 
 \subsection{summary.csv and summarize.py}
 
@@ -635,13 +755,49 @@ bar is the median and the error bar spans min..max; wasted parts are stacked on 
 \subsection{compare\_summary.py}
 
 \begin{lstlisting}
-python3 tools/compare_summary.py <run dir> [--ref CONFIG] [--acc cpu|gpu] \
-        [--rep K] [--tol 0.1]
+python3 tools/compare_summary.py <run dir> [--ref CONFIG | --pair REF=GLOB ...] \
+        [--acc cpu|gpu] [--rep K] [--tol PCT] [--same-steps] [--pressure]
+python3 tools/compare_summary.py <run dir> --cpu-gpu [--rep K] [--tol PCT] \
+        [--same-steps] [--pressure]
 \end{lstlisting}
 
-Needs a run with ECL output (\texttt{--enable-ecl-output=true}). The reference is the
-CPRW config if present. Set \texttt{SUMMARY=<path>} if the \texttt{summary} tool is not in
-\path{opm-common/build/bin/}.
+Reads the summary files of a run with ECL output (\texttt{--enable-ecl-output=true}) and
+compares the cumulative oil, water and gas production and water and gas injection of the field
+and of every well at every report step.
+\begin{itemize}
+\item \textbf{Reference}: the CPRW config if present, else the first; \texttt{--pair} compares the
+  configs matching a pattern with a given reference; \texttt{--cpu-gpu} compares every GPU run
+  with its CPU run.
+\item \textbf{Difference}: in \% of the field cumulative, also for a well. The pass criterion
+  (\texttt{--tol}, default 0.1\,\%) applies to the last report step; the largest difference over
+  all steps is printed too.
+\item \texttt{--same-steps} also requires the reference's accepted time steps;
+  \texttt{--pressure} adds field and block pressures, which must agree at every report step.
+\item \textbf{Resolution}: the files are single precision, so one unit in the last place is
+  6e-6 to 1.2e-5\,\% of a value. Smaller differences of a field value cannot show.
+\end{itemize}
+Plots go to \path{<deck>/compare_*/}. Set \texttt{SUMMARY=<path>} if the \texttt{summary} tool is
+not in \path{opm-common/build/bin/}.
+
+\subsection{timesteps.py}
+
+Writes a time-step list from the \texttt{INFOSTEP} files of finished runs
+(Section~\ref{sec:pinned}).
+
+\subsection{Write-ups of the validations}
+
+The two validation write-ups are generated from the runs by a script and a LaTeX template. For
+\texttt{solution} both are in git:
+\begin{lstlisting}
+cd experiments/thesis
+V=results/validation
+python3 validation/solution/report/gen_2512.py \
+    $V/solution/20261225_233217 $V/solution_default_tol/20261226_003700 \
+    validation/solution/report/template_2512.tex /tmp/solution.tex
+\end{lstlisting}
+For \texttt{cpu\_gpu} they are in the run's \path{report/} directory, which is not in git. For a new
+campaign copy script and template under a new name and check the sentences of the template
+against the new numbers; keep the old write-up.
 
 \subsection{convergence.py}
 
@@ -659,23 +815,29 @@ $\|E\|^k$ for an iteration matrix computed elsewhere.
 \subsection{campaign\_report.py: the LaTeX report}
 
 \begin{lstlisting}
-python3 tools/campaign_report.py
-cd ../claude-docs && pdflatex benchmarks-december-26.tex && pdflatex benchmarks-december-26.tex
+cd experiments/lab && python3 tools/campaign_report.py
+cd ../../claude-docs && pdflatex benchmarks-december-26.tex && pdflatex benchmarks-december-26.tex
 \end{lstlisting}
 
 It builds one table per validation and benchmark from the run directories listed in the
 \texttt{RUNS} dictionary at the top of the script, with the pass/fail verdicts computed by
 the same functions the runner uses. For a new campaign, copy the script or edit
-\texttt{RUNS} and the output name.
+\texttt{RUNS} and the output name first. \textbf{Do not rerun it unchanged}: it overwrites
+\path{benchmarks-december-26.tex}, whose part on the System-CPRW paper was written by hand.
 
 % ======================================================================
 \section{Reproducing a past run}\label{sec:reproduce}
 
-Every run directory names the exact state it was produced from. To reproduce
-\path{results/benchmark/well_solver/20261208_002218}:
+\paragraph{Thesis experiments.} \path{experiments/thesis/README.md} lists the runs, the commits
+of every repository, the patches and the deck checksums. Set up that stack
+(Section~\ref{sec:stack}) and run from \path{experiments/thesis}. Every summary vector except the
+CPU time (\texttt{TCPU}) must be identical on the same machine and build.
+
+\paragraph{Any other run.} Every run directory names the exact state it was produced from. To
+reproduce \path{lab/results/benchmark/well_solver/20261208_002218}:
 
 \begin{lstlisting}
-grep -A6 repositories results/benchmark/well_solver/20261208_002218/metadata.txt
+grep -A6 repositories experiments/lab/results/benchmark/well_solver/20261208_002218/metadata.txt
 #  opm-common     : syssolver@5ad8d4e95
 #  opm-grid       : HEAD@4536a120
 #  opm-simulators : dev/system-cpr@5cb16751c
@@ -686,7 +848,9 @@ grep -A6 repositories results/benchmark/well_solver/20261208_002218/metadata.txt
 \begin{enumerate}
 \item Check out these commits in each repository (on a branch or detached), e.g.\
   \texttt{git -C opm-simulators checkout 5cb16751c} and
-  \texttt{git checkout fd8ca7a} in opm-syssolver. The \texttt{experiment.conf} of that run
+  \texttt{git checkout fd8ca7a} in opm-syssolver. Commits before \texttt{d919d6a} (26
+  December) have the old layout: \texttt{run.sh} is in \path{experiments/} and writes to
+  \path{experiments/results/}. The \texttt{experiment.conf} of that run
   is also printed at the end of \texttt{metadata.txt}.
 \item Rebuild with the build type of the metadata (\texttt{./build.sh}).
 \item Run the experiment, or only the cases of interest with a filter.
@@ -696,23 +860,28 @@ grep -A6 repositories results/benchmark/well_solver/20261208_002218/metadata.txt
 \end{enumerate}
 
 The \texttt{-dirty} suffix of opm-tests means its working tree had local changes; the runner
-does not require opm-tests to be clean. Note them if a deck differs.
+does not require opm-tests to be clean. On the reference machine only old reference results
+were deleted, no deck files.
 
-\paragraph{A quick smoke check.} The December 2026 stack
-(\texttt{dev/system-cpr@5cb16751c}) gives on the CPU, for
-\texttt{syscpr\_dilu\_hypre\_umfpack\_gmres40}: msw1 406 Newton / 2\,106 linear iterations,
-norne 1\,216 / 6\,920, ml8s2 628 / 4\,123. After a rebuild or a change of machine,
+\paragraph{A quick smoke check.} After a rebuild or a change of machine, run one case from each
+folder (under a minute each; \texttt{ALLOW\_DIRTY=1} only for a non-reportable run):
 \begin{lstlisting}
-./run.sh validation/well_solve "msw1 syscpr_dilu_hypre_umfpack_gmres40 cpu"
+cd experiments/lab    && ./run.sh validation/well_solve \
+    "msw1 syscpr_dilu_hypre_umfpack_gmres40 cpu"           # 406 Newton, 2106 linear
+cd ../thesis          && ./run.sh validation/solution \
+    "msw1 cpr_paroverilu0_amg_gmres40"                     # 652 Newton, 4087 linear
 \end{lstlisting}
-should print the msw1 numbers in under a minute (with \texttt{ALLOW\_DIRTY=1} only if you
-accept a non-reportable run).
+Both counts were checked on 26 December 2026 with \texttt{dev/system-cpr@209cc6edc}. The first is the same
+as in the campaign of 6--8 December (\texttt{5cb16751c}), which also gave norne 1\,216 / 6\,920
+and ml8s2 628 / 4\,123 for that configuration. Delete the two test runs from
+\path{results/} afterwards.
 
 % ======================================================================
 \section{Adding an experiment}\label{sec:add}
 
 \begin{enumerate}
-\item Create \path{validation/<name>/} or \path{benchmark/<name>/}.
+\item In \path{experiments/lab}, create \path{validation/<name>/} or \path{benchmark/<name>/}.
+  New experiments always start in \texttt{lab}.
 \item Write its \path{README.md}: question, hypothesis, fixed and varied axes, decks, and
   the pass criterion (validation) or the reported quantities (benchmark).
 \item Write \path{experiment.conf}, for example:
@@ -736,6 +905,28 @@ JOBS=1
 A setting the name grammar cannot express is added to \path{make-configs.sh} as a new axis
 value or flag, never as a hand-written JSON file.
 
+A validation that compares solutions needs pinned time steps (Section~\ref{sec:pinned}); copy
+the options from \path{experiments/thesis/validation/solution/experiment.conf}.
+
+% ======================================================================
+\section{Moving an experiment to the thesis}\label{sec:move}
+
+Move an experiment when it is validated and its thesis section is written. In short (the full
+list is in \path{experiments/README.md}):
+\begin{enumerate}
+\item \texttt{git mv} the experiment folder from \texttt{lab} to the same path in
+  \texttt{thesis}.
+\item Move the campaign the section uses to the same path in \path{thesis/results/}; older runs
+  stay in \texttt{lab}.
+\item Copy its report script and template to \path{<experiment>/report/}, so that they are in
+  git.
+\item Add the decks and tools that \texttt{thesis} lacks, and the deck checksums.
+\item Run \texttt{configs/make-configs.sh --all} in both folders.
+\item Check: the generated configs equal the campaign's \texttt{config.json} files, the report
+  script reproduces the write-up, and a rerun of one deck gives the campaign's results.
+\item Add the runs and commits to \path{experiments/thesis/README.md}, and commit.
+\end{enumerate}
+
 % ======================================================================
 \section{Troubleshooting}\label{sec:trouble}
 
@@ -746,6 +937,8 @@ Symptom & Cause and fix \\
 \texttt{uncommitted changes in \ldots} & Commit, or \texttt{ALLOW\_DIRTY=1} for a
   non-reportable test run. The check covers tracked files of opm-simulators and of the
   whole opm-syssolver repository. \\
+\texttt{no \ldots/experiment.conf} & The experiment is in the other folder (\texttt{lab} or
+  \texttt{thesis}). \\
 \texttt{run configs/make-configs.sh --all} & A config named in an experiment is missing or
   stale, or a committed config is unreferenced. Regenerate and commit. \\
 \texttt{unknown or missing deck} & Alias not in \path{decks.conf}, or \texttt{TESTS}
@@ -757,9 +950,13 @@ A case exits 1 at once & Flow rejected the combination (Section~\ref{sec:configs
 \texttt{MISMATCH} or \texttt{newton/linear differ} & A validation found a spread above
   \texttt{COMPARE\_TOL}. Look at the counts in the printed group before changing a
   tolerance; a tolerance is changed only with a documented reason. \\
+Different time steps reported by \texttt{compare\_summary.py} & A run failed a step and left the
+  list; refine it (Section~\ref{sec:pinned}). The differences of such a run mean nothing. \\
+A campaign stops when you log out & Start it with \texttt{systemd-run --user}
+  (Section~\ref{sec:campaign}). \\
 GPU iteration counts change between repeats & Expected: GPU Hypre is not deterministic.
   CPU counts must never change. \\
-A run seems to hang & Look at the time-step chops in the case's \texttt{.DBG}/\texttt{PRT}
+A run seems to hang & Check that at most 4 flow processes run. Look at the time-step chops in the case's \texttt{.DBG}/\texttt{PRT}
   file. ILU0 as coarse solve on x20 never finishes. \\
 \texttt{compare\_summary.py} cannot find \texttt{summary} & Build opm-common, or set
   \texttt{SUMMARY}. \\
