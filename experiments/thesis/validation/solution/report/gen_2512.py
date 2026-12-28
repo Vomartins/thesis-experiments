@@ -22,9 +22,9 @@ import compare_summary as cs  # noqa: E402
 
 RUN, DEF, TEMPLATE, OUT = (Path(a) for a in sys.argv[1:5])
 TS = Path("validation/solution/timesteps")
-FREE = Path("results/validation/solution/20261218_151515")   # CPR's free steps: the first lists
-PREV = Path("results/validation/solution/20261222_203617")   # the previous campaign: System-CPR with post_smooth 1
-PREVDEF = Path("results/validation/solution_default_tol/20261223_200551")   # its companion
+FREE = Path("../lab/results/validation/solution/20261218_151515")   # CPR's free steps: the first lists
+PREV = Path("../lab/results/validation/solution/20261222_203617")   # the previous campaign: System-CPR with post_smooth 1
+PREVDEF = Path("../lab/results/validation/solution_default_tol/20261223_200551")   # its companion
 DECKS = ["norne", "msw1", "ml8s1", "x20"]
 P, W = "_paroverilu0_amg_", "_gmres40_addwells_autodiag_ident"
 CPR, CPRW = "cpr" + P + "gmres40", "cprw" + P + "gmres40"

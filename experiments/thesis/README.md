@@ -67,11 +67,12 @@ python3 validation/solution/report/gen_2512.py \
     ../../claude-docs/solution_validation_convergence_check_2512.tex
 ```
 
-The script also reads three older runs, to compare with them:
+`results/` holds only the campaigns in the table above, the newest of each
+experiment. The script also reads three older runs, to compare with them:
 `solution/20261218_151515`, `solution/20261222_203617` and
-`solution_default_tol/20261223_200551`. Only the files it reads are copied to
-`results/`; the full runs, and the calibration runs of the time-step lists
-(`solution_convergence/20261218`), are in `../lab/results/validation/`.
+`solution_default_tol/20261223_200551`. They are in
+`../lab/results/validation/`, with the calibration runs of the time-step lists
+(`solution_convergence/20261218`); keep them there.
 
 `results/` is not in git. Write-ups made before the split (26 Dec 2026) give
 paths as `experiments/...`; they are now `experiments/thesis/...` for the

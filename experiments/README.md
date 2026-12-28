@@ -28,10 +28,12 @@ When the experiment is validated and its section is written:
 
 1. `git mv lab/<group>/<name> thesis/<group>/<name>`.
 2. Move the campaign the section uses, from `lab/results/<group>/<name>/<id>`
-   to the same path in `thesis/results/`. Older runs stay in the lab.
+   to the same path in `thesis/results/`. Only that campaign goes there, the
+   newest; older runs stay in the lab. When a newer campaign replaces it in
+   the thesis, move the old one back to the lab.
 3. Copy its report script and template from the run's `report/` (not in git)
-   to `thesis/<group>/<name>/report/`. If the script reads other runs, copy
-   the files it reads to `thesis/results/`, with a `NOTE.txt`.
+   to `thesis/<group>/<name>/report/`. If the script reads other runs, make
+   it read them from `../lab/results/`.
 4. Add what it needs and the thesis does not have yet: decks (`decks.conf`,
    `decks/`, `stack/decks.sha256`) and tools. If `run.sh`, a tool or
    `make-configs.sh` changed in the lab since the last move, update the thesis
