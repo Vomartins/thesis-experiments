@@ -70,7 +70,7 @@ settings where both have them:
   V-cycle, on the pressure system of every AMG level, and nothing else in
   System-CPR replaces it: without it only the coarsest level corrects anything.
   Dune AMG on msw1 (28 Dec 2026), pre/post 1/1: 4037 linear iterations; 1/0:
-  4245; 0/0: 4845 and a failed step (79 steps instead of 77).
+  4245; 0/0: 4845 and a failed step (78 accepted steps instead of 77).
 - Setup: OPM's default (`--cpr-reuse-setup=4`) keeps Dune's aggregation for 30
   linear solves; Hypre always redoes its setup, whatever the option
   (counted on msw1: 375 `HYPRE_BoomerAMGSetup` calls in 375 linear solves). `flow_opts()` sets 0 for the
@@ -78,7 +78,7 @@ settings where both have them:
 - Smoother: Jacobi with weight 1 (Dune `jac`, Hypre `relax_type` 7) would be the
   same in both, on both backends. Tried on msw1 (28 Dec 2026) and rejected: on
   the CPU, Hypre with it did not converge one time step (101 Newton iterations
-  wasted, 79 steps instead of 77), so the run leaves the pinned steps.
+  wasted, 78 accepted steps instead of 77), so the run leaves the pinned steps.
 
 **Varied.** Accelerator (cpu, gpu) with Hypre; coarse solver (Hypre, Dune AMG)
 on the CPU. The leading well solve (stage0) and the
@@ -165,12 +165,14 @@ last report step / `FPR` over all report steps; and linear iterations:
 | Deck | Hypre GPU | Dune AMG CPU | Linear its: Hypre CPU | Hypre GPU | Dune AMG CPU |
 |---|---|---|---|---|---|
 | norne | 6.0e-5% / 5.7e-5% | 6.0e-5% / 5.7e-5% | 13752 | 13768 | 14854 |
-| msw1 | 2.7e-6% / 5.8e-6% | 7.0e-6% / 1.0e-5% | 3678 | 3607 | 4037 |
+| msw1 | 2.7e-6% / 6.3e-6% | 7.0e-6% / 1.0e-5% | 3678 | 3607 | 4037 |
 | ml8s1 | 1.3e-5% / 1.1e-5% | 7.4e-6% / 1.1e-5% | 6730 | 6800 | 6948 |
-| x20 | 3.1e-5% / 9.6e-6% | 2.5e-5% / 9.6e-6% | 2565 | 2522 | 3562 |
+| x20 | 3.1e-5% / 9.8e-6% | 2.5e-5% / 9.8e-6% | 2565 | 2522 | 3562 |
 
 Dune AMG needs 3% (ml8s1) to 39% (x20) more linear iterations than Hypre on the
-CPU; the solution is the same.
+CPU; the solution is the same. Write-up:
+`claude-docs/cpu_gpu_validation_2812.tex`; the msw1 trials are in
+`results/validation/cpu_gpu_calibration/20261228` (NOTE.txt).
 
 **Observed before Dune AMG was added (dev/system-cpr@209cc6edc, run 20261226_131743, main@09c53cb with
 the `ps0` change).** Pass. Every run took its deck's committed steps (362
