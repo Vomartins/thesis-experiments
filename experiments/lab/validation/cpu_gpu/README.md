@@ -152,20 +152,19 @@ on the final lists (round 3) measured at most 7.0e-6% for the cumulatives at
 the last report step (4.2e-5% over all report steps, msw1 well A1H) and
 1.2e-5% for the pressures.
 
-**Observed with Dune AMG, on dev/system-cpr@209cc6edc (28 Dec 2026).** Pass,
-from two runs made with uncommitted changes in `experiments/` (`-dirty` in their
-metadata): msw1, ml8s1 and x20 from 20261228_130844, norne from 20261228_133737.
-In 20261228_130844 norne failed: the Dune AMG run cut the step from day 3129
-(Newton reached 100 iterations), so it left the list and differed from Hypre by
-up to 9.6e-3%. With day 3138.9 in the list, every run takes the 363 steps, none
-fails, and the difference is gone. Every run took its deck's list.
+**Observed with Dune AMG, on dev/system-cpr@209cc6edc (run 20261228_135034,
+experiments at f876cc0).** Pass. Every run took its deck's committed steps (363
+norne, 77 msw1, 87 ml8s1, 34 x20) without a failed step. In the first try
+(20261228_130844) norne did not pass: the Dune AMG run cut the step from day
+3129 (Newton reached 100 iterations), left the list and differed from Hypre by
+up to 9.6e-3%. With day 3138.9 in the list the difference is gone.
 
 Largest difference from Hypre on the CPU: cumulatives (field and wells) at the
 last report step / `FPR` over all report steps; and linear iterations:
 
 | Deck | Hypre GPU | Dune AMG CPU | Linear its: Hypre CPU | Hypre GPU | Dune AMG CPU |
 |---|---|---|---|---|---|
-| norne | 6.0e-5% / 5.7e-5% | 6.0e-5% / 5.7e-5% | 13752 | 13723 | 14854 |
+| norne | 6.0e-5% / 5.7e-5% | 6.0e-5% / 5.7e-5% | 13752 | 13768 | 14854 |
 | msw1 | 2.7e-6% / 5.8e-6% | 7.0e-6% / 1.0e-5% | 3678 | 3607 | 4037 |
 | ml8s1 | 1.3e-5% / 1.1e-5% | 7.4e-6% / 1.1e-5% | 6730 | 6800 | 6948 |
 | x20 | 3.1e-5% / 9.6e-6% | 2.5e-5% / 9.6e-6% | 2565 | 2522 | 3562 |
