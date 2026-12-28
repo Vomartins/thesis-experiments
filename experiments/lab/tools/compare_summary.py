@@ -5,15 +5,16 @@ Usage:
     python3 compare_summary.py <results/.../<id>> [--ref CONFIG | --pair REF=GLOB...]
                                [--acc cpu|gpu] [--rep K] [--tol PCT] [--same-steps]
                                [--pressure]
-    python3 compare_summary.py <results/.../<id>> --cpu-gpu [--rep K] [--tol PCT]
-                               [--same-steps] [--pressure]
+    python3 compare_summary.py <results/.../<id>> --cpu-gpu [--configs GLOB] [--rep K]
+                               [--tol PCT] [--same-steps] [--pressure]
 
 For every deck of the run directory (made by run.sh), reads
 <deck>/<config>_<acc>_r<K>/*.SMSPEC of every config with opm-common's `summary`
 tool (env SUMMARY, default ../opm-common/build/bin/summary). The reference is the
 cprw config if there is one, else the first config. With --pair (repeatable),
 only the configs matching GLOB are compared, each against REF. With --cpu-gpu,
-the GPU run of each config is compared against its CPU run.
+the GPU run of each config (with --configs, of those matching GLOB) is compared
+against its CPU run.
 
 Compared: cumulative oil, water and gas production and water and gas injection
 (F?PT, F?IT, and W?PT:<well>, W?IT:<well>) at every report step. The
@@ -231,11 +232,15 @@ def main():
                     help="also compare FPR and BPR:<i,j,k>, at every report step")
     ap.add_argument("--cpu-gpu", action="store_true",
                     help="compare the GPU run of each config with its CPU run")
+    ap.add_argument("--configs", metavar="GLOB",
+                    help="with --cpu-gpu: only the configs matching GLOB")
     args = ap.parse_args()
     if args.ref and args.pair:
         ap.error("--ref and --pair are exclusive")
     if args.cpu_gpu and (args.ref or args.pair):
         ap.error("--cpu-gpu excludes --ref and --pair")
+    if args.configs and not args.cpu_gpu:
+        ap.error("--configs needs --cpu-gpu")
     pairs = {}   # REF -> GLOBs; one comparison (and plot directory) per REF
     for p in args.pair:
         ref, sep, pattern = p.partition("=")
@@ -249,6 +254,8 @@ def main():
             suffix = f"_cpu_r{args.rep}"
             for r in sorted(deck_dir.glob(f"*{suffix}")):
                 c = r.name[: -len(suffix)]
+                if args.configs and not fnmatch.fnmatchcase(c, args.configs):
+                    continue
                 g = deck_dir / f"{c}_gpu_r{args.rep}"
                 if not any(r.glob("*.SMSPEC")) or not any(g.glob("*.SMSPEC")):
                     failures.append(f"{deck_dir.name} {c}: no summary file of the CPU or GPU run")

@@ -34,7 +34,8 @@ was produced through it.
 `validation/` establishes that the code computes the right thing:
 - `cpu_gpu`: the GPU backend computes the same solution as the CPU backend
   (cumulatives and pressures within 0.001%, on the same pinned time steps
-  with tight Newton tolerances, Hypre coarse solve on each backend);
+  with tight Newton tolerances, Hypre coarse solve on each backend), and so
+  does Dune AMG on the CPU;
 - `well_solve`: all exact well solves agree (on each backend);
 - `solution` (in `../thesis/`): the full-space formulation does not change the physics compared
   with its Schur-reduced counterpart, System-CPR against CPR and System-CPRW

@@ -1,7 +1,8 @@
 # validation/cpu_gpu
 
 **Question.** Does the GPU backend of system_cpr compute the same solution as
-the CPU backend?
+the CPU backend? And does the coarse solver change it: does Dune AMG on the CPU
+give the same solution as Hypre?
 
 **Hypothesis.** With the same JSON config, both backends run the same
 algorithm on the same linear systems, so Newton converges to the same solution
@@ -42,7 +43,45 @@ what is compared).
   well control switching unlimited (`--maximum-number-of-well-switches=99`):
   the settings of thesis/validation/solution, see its README for why.
 
-**Varied.** Accelerator (cpu, gpu). The leading well solve (stage0) and the
+**Dune AMG against Hypre (CPU).** `syscpr_paroverilu0_amg_umfpack_gmres40_ps0`
+runs on the CPU only: gpuistl has no Dune AMG. It is compared with Hypre's CPU
+run, on the same time steps and with the same tolerances and threshold. The two
+JSON files differ only in the coarse solver's `preconditioner` block. The two
+AMGs are different algorithms (aggregation, and classical coarsening with
+interpolation), so they cannot have the same configuration, only the same
+settings where both have them:
+
+| Setting | Dune AMG | Hypre BoomerAMG | Same |
+|---|---|---|---|
+| Cycle | one V-cycle per application | one V-cycle per application | yes |
+| Smoothing steps | 1 pre, 1 post | 1 pre, 1 post | yes |
+| Maximum levels | 15 | 15 | yes |
+| Setup | every linear solve (`--cpr-reuse-setup=0`) | every linear solve | yes |
+| Coarsest level | direct | direct | yes |
+| Coarsest size | at most 1200 rows | at most 9 rows (Hypre's default, not exposed by OPM) | no |
+| Smoother | ILU0 | Chebyshev (`relax_type` 16) | no |
+| Coarsening | aggregates of 4-6 cells | PMIS (`coarsen_type` 8) | no |
+| Strength threshold | `alpha` 1/3 | `strong_threshold` 0.5 | no, different measures |
+| Interpolation | piecewise constant | extended+i (`interp_type` 6) | no |
+
+- Two different smoothers. `ps0` removes CPR's smoother, which acts on the full
+  reservoir system on the fine grid: System-CPR's reservoir smoother already
+  does that step. The pre- and post-smoothing in the table is inside the
+  V-cycle, on the pressure system of every AMG level, and nothing else in
+  System-CPR replaces it: without it only the coarsest level corrects anything.
+  Dune AMG on msw1 (28 Dec 2026), pre/post 1/1: 4037 linear iterations; 1/0:
+  4245; 0/0: 4845 and a failed step (79 steps instead of 77).
+- Setup: OPM's default (`--cpr-reuse-setup=4`) keeps Dune's aggregation for 30
+  linear solves; Hypre always redoes its setup, whatever the option
+  (counted on msw1: 375 `HYPRE_BoomerAMGSetup` calls in 375 linear solves). `flow_opts()` sets 0 for the
+  Dune AMG runs. On msw1 it changes 4078 linear iterations to 4037.
+- Smoother: Jacobi with weight 1 (Dune `jac`, Hypre `relax_type` 7) would be the
+  same in both, on both backends. Tried on msw1 (28 Dec 2026) and rejected: on
+  the CPU, Hypre with it did not converge one time step (101 Newton iterations
+  wasted, 79 steps instead of 77), so the run leaves the pinned steps.
+
+**Varied.** Accelerator (cpu, gpu) with Hypre; coarse solver (Hypre, Dune AMG)
+on the CPU. The leading well solve (stage0) and the
 per-well well solve are left to other experiments.
 
 **Decks.** The decks of thesis/validation/solution:
@@ -68,10 +107,12 @@ rounds:
    back to the list in extra steps.
 
 msw1 (77 steps) is the union of round 1: both backends failed the same step
-of the first list (76 steps). norne (362) is the steps of round 2: in round 1
+of the first list (76 steps). norne was the 362 steps of round 2: in round 1
 the CPU and the GPU failed different steps of the first list (348), and their
-union (355) needed step 3. The calibration runs had `post_smooth` 1; with
-`ps0` every run still takes the lists' steps.
+union (355) needed step 3. On 28 Dec 2026 day 3138.9 was added (363 steps):
+the Dune AMG run failed the 30-day step from day 3129 and OPM cut it there.
+The calibration runs had `post_smooth` 1; with `ps0` every run still takes the
+lists' steps.
 Calibration runs, with the reasons for each list:
 `results/validation/cpu_gpu_calibration/20261223` (NOTE.txt); they also ran
 spe1, nowells and shutall, which took their reference runs' steps. ml8s1 (87)
@@ -84,7 +125,9 @@ and so may any run after a change of the stack. The step check then fails, and
 the list is refined the same way.
 
 **Output.** `post()` runs `tools/compare_summary.py --tol 0.001 --same-steps
---pressure --cpu-gpu`. It checks that the GPU run took exactly the CPU run's
+--pressure`, twice: `--cpu-gpu --configs '*_hypre_*'` for the backends (below),
+and `--pair` for Dune AMG against Hypre on the CPU, with the same checks. The
+first checks that the GPU run took exactly the CPU run's
 accepted time steps (`INFOSTEP`), then reads the summary files with
 opm-common's `summary` tool and compares, against the CPU run, at every report
 step:
@@ -94,9 +137,10 @@ step:
 - the field pressure `FPR`, relative to the CPU value (and the block
   pressures `BPR` of a deck that writes them).
 
-Plots in `<deck>/compare_cpu_gpu_<config>/`.
+Plots in `<deck>/compare_cpu_gpu_<config>/` and `<deck>/compare_cpu_<config>/`.
 
-**Pass.** Every run exits 0; the GPU run takes the CPU run's time steps
+**Pass.** Every run exits 0; the GPU run and the Dune AMG run take
+the Hypre CPU run's time steps
 (otherwise the comparison is invalid); every cumulative difference at the
 last report step, and every pressure difference at every report step, is
 within 0.001%, the threshold of thesis/validation/solution (its README says how it
@@ -108,7 +152,28 @@ on the final lists (round 3) measured at most 7.0e-6% for the cumulatives at
 the last report step (4.2e-5% over all report steps, msw1 well A1H) and
 1.2e-5% for the pressures.
 
-**Observed on dev/system-cpr@209cc6edc (run 20261226_131743, main@09c53cb with
+**Observed with Dune AMG, on dev/system-cpr@209cc6edc (28 Dec 2026).** Pass,
+from two runs made with uncommitted changes in `experiments/` (`-dirty` in their
+metadata): msw1, ml8s1 and x20 from 20261228_130844, norne from 20261228_133737.
+In 20261228_130844 norne failed: the Dune AMG run cut the step from day 3129
+(Newton reached 100 iterations), so it left the list and differed from Hypre by
+up to 9.6e-3%. With day 3138.9 in the list, every run takes the 363 steps, none
+fails, and the difference is gone. Every run took its deck's list.
+
+Largest difference from Hypre on the CPU: cumulatives (field and wells) at the
+last report step / `FPR` over all report steps; and linear iterations:
+
+| Deck | Hypre GPU | Dune AMG CPU | Linear its: Hypre CPU | Hypre GPU | Dune AMG CPU |
+|---|---|---|---|---|---|
+| norne | 6.0e-5% / 5.7e-5% | 6.0e-5% / 5.7e-5% | 13752 | 13723 | 14854 |
+| msw1 | 2.7e-6% / 5.8e-6% | 7.0e-6% / 1.0e-5% | 3678 | 3607 | 4037 |
+| ml8s1 | 1.3e-5% / 1.1e-5% | 7.4e-6% / 1.1e-5% | 6730 | 6800 | 6948 |
+| x20 | 3.1e-5% / 9.6e-6% | 2.5e-5% / 9.6e-6% | 2565 | 2522 | 3562 |
+
+Dune AMG needs 3% (ml8s1) to 39% (x20) more linear iterations than Hypre on the
+CPU; the solution is the same.
+
+**Observed before Dune AMG was added (dev/system-cpr@209cc6edc, run 20261226_131743, main@09c53cb with
 the `ps0` change).** Pass. Every run took its deck's committed steps (362
 norne, 77 msw1, 87 ml8s1, 34 x20) without a failed step. Largest difference,
 GPU vs CPU: cumulatives (field and wells) at the last report step and over all

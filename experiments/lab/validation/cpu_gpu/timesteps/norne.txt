@@ -1,6 +1,7 @@
 -- accepted time steps (end times, days since the start), union of:
 --   results/validation/cpu_gpu_calibration/20261223/round2/norne/syscpr_paroverilu0_hypre_umfpack_gmres40_cpu_r1
 --   results/validation/cpu_gpu_calibration/20261223/round2/norne/syscpr_paroverilu0_hypre_umfpack_gmres40_gpu_r1
+-- plus day 3138.9, where the Dune AMG run of results/validation/cpu_gpu/20261228_130844 cut the step 3129-3159
 1
 4
 8
@@ -346,6 +347,7 @@
 3098
 3115.01146712
 3129
+3138.9
 3159
 3190
 3204
