@@ -79,7 +79,9 @@ The campaign of 28 December 2026 (run \texttt{20261228\_135034}) \textbf{passed}
   GPU agree with each other better than either agrees with Hypre on the CPU, so these
   differences point neither to the GPU code nor to Dune AMG (Section~\ref{sec:odd});
 \item the coarse solver changes the path: Dune AMG needs 3--39\,\% more linear iterations than Hypre
-  on the CPU, most on x20. Between the backends they differ by 0.1--1.9\,\%.
+  on the CPU, most on x20. Between the backends they differ by 0.1--1.9\,\%. The Newton iterations
+  differ from those of Hypre on the CPU by at most 3.0\,\% on the GPU and
+  1.3\,\% with Dune AMG (Section~\ref{sec:iter}).
 \end{itemize}
 Dune AMG and BoomerAMG are different algorithms, so they cannot have the same configuration. The
 settings that both have are the same; Section~\ref{sec:amg} lists them and what remains different.
@@ -616,27 +618,6 @@ x20 & 34 & $3.1\cdot10^{-5}$ & $3.4\cdot10^{-5}$ & $9.8\cdot10^{-6}$ & $2.5\cdot
 \end{tabular}
 \end{table}
 
-\paragraph{Iterations.} Table~\ref{tab:its} gives the iterations. Dune AMG needs more linear iterations
-than Hypre on every deck, on x20 by far the most; the Newton iterations change little.
-
-\begin{table}[htbp]
-\centering\small
-\caption{Newton (N) and linear (L) iterations; last columns: linear iterations against Hypre on the
-CPU.}\label{tab:its}
-\begin{tabular}{lrrrrrrrr}
-\toprule
- & \multicolumn{2}{c}{Hypre, CPU} & \multicolumn{2}{c}{Hypre, GPU} & \multicolumn{2}{c}{Dune AMG, CPU} & \multicolumn{2}{c}{Change of L (\%)} \\
-\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
-Deck & N & L & N & L & N & L & GPU & Dune \\
-\midrule
-norne & 2304 & 13752 & 2304 & 13768 & 2275 & 14854 & $+0.1$ & $+8.0$ \\
-msw1 & 669 & 3678 & 659 & 3607 & 671 & 4037 & $-1.9$ & $+9.8$ \\
-ml8s1 & 891 & 6730 & 897 & 6800 & 897 & 6948 & $+1.0$ & $+3.2$ \\
-x20 & 400 & 2565 & 388 & 2522 & 395 & 3562 & $-1.7$ & $+38.9$ \\
-\bottomrule
-\end{tabular}
-\end{table}
-
 \paragraph{In ulps.} The largest final differences are 1 to 28 ulps of the vectors they come from, and the field
 pressures are at most 5 ulps apart (Table~\ref{tab:ulps}). Section~\ref{sec:odd} traces the
 larger ones.
@@ -666,7 +647,44 @@ x20 & Hypre, GPU & $3.1\cdot10^{-5}$ & \texttt{FWPT} & 5 & 1.00 & $9.8\cdot10^{-
 \end{tabular}
 \end{table}
 
-\paragraph{Reading the per-deck tables and figures.} Runs table: Steps, accepted time steps;
+\FloatBarrier
+\subsection{Iterations}\label{sec:iter}
+
+Table~\ref{tab:its} compares the iterations with those of Hypre on the CPU. All runs use the exact well
+solve (UMFPACK) and the tight Newton tolerances. The largest relative differences are:
+\begin{itemize}
+\item Hypre on the GPU: 3.0\,\% of the Newton iterations (x20, 400 to 388) and
+  1.9\,\% of the linear iterations (msw1, 3678 to 3607);
+\item Dune AMG on the CPU: 1.3\,\% of the Newton iterations (norne, 2304 to 2275) and
+  38.9\,\% of the linear iterations (x20, 2565 to 3562).
+\end{itemize}
+Between the backends the differences have both signs, so neither consistently needs fewer iterations.
+Dune AMG needs more linear iterations than Hypre on every deck, on x20 by far the most, while the
+Newton iterations change little: the coarse solver mainly changes the work of the linear solver. The linear iterations are totals over a run, so they also change with the number of Newton
+iterations.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Newton and linear iterations; \%: the difference relative to Hypre on the CPU, negative if
+the run needs fewer.}\label{tab:its}
+\begin{tabular}{lrrrrrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{Hypre, CPU} & \multicolumn{4}{c}{Hypre, GPU} & \multicolumn{4}{c}{Dune AMG, CPU} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-7}\cmidrule(lr){8-11}
+Deck & Newton & Linear & Newton & \% & Linear & \% & Newton & \% & Linear & \% \\
+\midrule
+norne & 2304 & 13752 & 2304 & $+0.0$ & 13768 & $+0.1$ & 2275 & $-1.3$ & 14854 & $+8.0$ \\
+msw1 & 669 & 3678 & 659 & $-1.5$ & 3607 & $-1.9$ & 671 & $+0.3$ & 4037 & $+9.8$ \\
+ml8s1 & 891 & 6730 & 897 & $+0.7$ & 6800 & $+1.0$ & 897 & $+0.7$ & 6948 & $+3.2$ \\
+x20 & 400 & 2565 & 388 & $-3.0$ & 2522 & $-1.7$ & 395 & $-1.2$ & 3562 & $+38.9$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+\FloatBarrier
+
+\subsection{How to read the per-deck results}
+
+Runs table: Steps, accepted time steps;
 Failed, failed attempts; Newton and Linear, iterations; Lin.\ solve and Sim., the time in the
 linear solver and the simulation time in seconds; ms/lin.\ it., linear solve time per linear
 iteration. The times were measured with 4 runs at a time sharing the CPU and the GPU and are

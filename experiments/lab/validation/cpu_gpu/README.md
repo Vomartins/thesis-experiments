@@ -170,7 +170,8 @@ last report step / `FPR` over all report steps; and linear iterations:
 | x20 | 3.1e-5% / 9.8e-6% | 2.5e-5% / 9.8e-6% | 2565 | 2522 | 3562 |
 
 Dune AMG needs 3% (ml8s1) to 39% (x20) more linear iterations than Hypre on the
-CPU; the solution is the same. Write-up:
+CPU; the solution is the same. The Newton iterations differ from Hypre's on the
+CPU by at most 3.0% on the GPU (x20) and 1.3% with Dune AMG (norne). Write-up:
 `claude-docs/cpu_gpu_validation_2812.tex`; the msw1 trials are in
 `results/validation/cpu_gpu_calibration/20261228` (NOTE.txt).
 
