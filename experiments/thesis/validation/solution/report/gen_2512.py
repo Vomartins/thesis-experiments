@@ -119,6 +119,21 @@ def compare(deck, ref, c, root=RUN):
     return field, wells, env.max(), a["TIME"], env
 
 
+_fpr = {}
+
+
+def pressure(deck, ref, c, root=RUN):
+    """Field pressure of c against ref at every report step: time, difference in % of the
+    reference's pressure, difference in bar, ulps apart."""
+    for x in (ref, c):
+        if (root, deck, x) not in _fpr:
+            v = cs.summary(case(run_dir(deck, x, root)), ["TIME", "FPR"], report_only=True)
+            _fpr[root, deck, x] = v["TIME"], v["FPR"].astype(np.float32)
+    (t, a), (_, b) = _fpr[root, deck, ref], _fpr[root, deck, c]
+    d = np.abs(b.astype(float) - a.astype(float))
+    return t, 100 * d / a.astype(float), d, np.array([ulps(x, y) for x, y in zip(a, b)])
+
+
 def series(t, e):
     return " ".join(f"({x:g},{v:.4g})" if v > 0 else f"({x:g},nan)" for x, v in zip(t, e))
 
@@ -227,7 +242,7 @@ for d in DECKS:
     # differences: one block per setting
     fvec = [k for k in ["FOPT", "FWPT", "FGPT", "FWIT", "FGIT"]
             if cumulatives(d, CPR).get(k) is not None and cumulatives(d, CPR)[k][-1] > 0]
-    ncol = len(fvec) + 3
+    ncol = len(fvec) + 4
     diff, env, best = [], {}, {}
     for root, key, label in SETTINGS:
         if diff:
@@ -243,9 +258,10 @@ for d in DECKS:
                 g = "sys" if ref == CPR else "sysw"
                 b = best.get((key, g), (0.0, 0.0))
                 best[key, g] = (max(b[0], fin), max(b[1], worst))
-            cells = [tex(field[k]) for k in fvec] + [tex(wells), tex(worst)]
-            diff.append(" & ".join([rf"\quad\emph{{{name}}}" if cross else rf"\quad {name}"] + cells) + r" \\")
-    head = " & ".join(["Comparison"] + fvec + ["Wells", "Worst"]) + r" \\"
+            cells = [tex(field[k]) for k in fvec] + [tex(wells), tex(worst),
+                                                         tex(pressure(d, ref, c, root)[1].max())]
+            diff.append(" & ".join([rf"\quad\emph{{{name.replace(' (UMFPACK)', '')}}}" if cross else rf"\quad {name}"] + cells) + r" \\")
+    head = " & ".join(["Comparison"] + fvec + ["Wells", "Worst", "FPR"]) + r" \\"
 
     # figure: one row per setting
     groups = [("System-CPR vs CPR", [(SYS[w], n) for w, n in WELLS]),
@@ -320,8 +336,11 @@ Configuration & Newton & Linear & Lin.\ s. (s) & Sim.\ (s) & Newton & Linear & L
 \begin{{table}}[!htbp]
 \centering\footnotesize
 \caption{{{d}: final difference per quantity, largest final well difference and worst over all
-report steps, \% of the field cumulative; first with the tight tolerances (the campaign, the pass
-criterion), then with the default tolerances (the companion run).}}\label{{tab:diff-{d}}}
+report steps, \% of the field cumulative; FPR: largest relative difference of the field pressure
+over all report steps, \%. First with the tight tolerances (the campaign, the pass
+criterion), then with the default tolerances (the companion run). SysCPR vs SysCPRW: both with
+UMFPACK.}}\label{{tab:diff-{d}}}
+\setlength{{\tabcolsep}}{{2pt}}
 \begin{{tabular}}{{l{'r' * (ncol - 1)}}}
 \toprule
 {head}
@@ -422,6 +441,47 @@ frag["REPRO"] = ((f"The {len(repro)} runs of CPR, CPRW and System-CPRW (both tol
                  f"{repro.count(False)} of the {len(repro)} runs of CPR, CPRW and System-CPRW do not reproduce "
                  "those of 22 and 23 December exactly.")
 
+# field pressure: per deck and pair, the well solve that differs most; and over time, the
+# largest difference over the three well solves
+prows, pmax, pulps, pzero = [], {"tight": [], "default": []}, {"tight": [], "default": []}, []
+pplot, pworst = [], (0.0,)
+for i, d in enumerate(DECKS):
+    if prows:
+        prows.append(r"\midrule")
+    p = [rf"\nextgroupplot[title={{{d}}}, xmax={lists[d][-1]:g}"
+         rf"{r', ylabel={difference (\%)}' if i % 2 == 0 else ''}{', xlabel={time (d)}' if i >= 2 else ''}"
+         + (", legend to name=fprleg, legend columns=2, legend style={draw=none, font=\\footnotesize, "
+            "/tikz/every even column/.append style={column sep=10pt}}" if i == 0 else "") + "]"]
+    for n, (ref, group, label) in enumerate(((CPR, SYS, "SysCPR vs CPR"), (CPRW, SYSW, "SysCPRW vs CPRW"))):
+        cells = [d if n == 0 else "", label]
+        for root, key, _ in SETTINGS:
+            res = [pressure(d, ref, group[w], root) for w, _ in WELLS]
+            pmax[key] += [r[1].max() for r in res]
+            pulps[key] += [int(r[3].max()) for r in res]
+            t, e, b, u = max(res, key=lambda r: r[1].max())
+            cells += [tex(e.max()), tex(b.max()), str(u.max()), f"{(u > 0).sum()} of {len(u)}"]
+            if key == "tight" and u.max() == 0:
+                pzero.append(f"{label} on {d}")
+            if key == "default":
+                pworst = max(pworst, (e.max(), d, label, t[e.argmax()], b[e.argmax()]))
+            style = "only marks, mark=" + ("*" if n == 0 else "triangle*") + ", mark size=1.3pt" \
+                if key == "tight" else DASHES[n] + ", thick"
+            p.append(rf"\addplot[{COLORS[n]}, {style}] coordinates "
+                     rf"{{{series(t, np.max([r[1] for r in res], axis=0))}}};")
+            if i == 0:
+                p.append(rf"\addlegendentry{{{label}, {key}}}")
+        prows.append(" & ".join(cells) + r" \\")
+    for y, s in ((1e-3, "dashed"), (ULP, "dotted")):
+        p.append(rf"\addplot[gray, {s}, thin, forget plot] coordinates {{(0,{y:.4g}) ({lists[d][-1]:g},{y:.4g})}};")
+    pplot.append("\n".join(p))
+assert max(pulps["tight"]) == 1, "the template says at most one ulp"
+frag["FPRTABLE"], frag["FPRPLOT"] = "\n".join(prows), "\n".join(pplot)
+frag["FPRMAX"], frag["DEFFPRMAX"] = tex(max(pmax["tight"])), tex(max(pmax["default"]))
+frag["FPRZERO"] = " and ".join(pzero)
+frag["NDEFFPROVER"] = str(sum(v > 1e-3 for v in pmax["default"]))
+v, d, label, t, b = pworst
+frag["FPRWORSTEX"] = rf"{tex(v)}\,\% ({b:.3f}\,bar), {label} on {d} at {t:g}\,d"
+
 # System-CPR with and without the CPR post-smoother (UMFPACK well solve), against CPR
 psrows = []
 for root, old, key, label in ((RUN, PREV, "tight", "tight"), (DEF, PREVDEF, "default", "default")):
@@ -442,5 +502,6 @@ if missing:
 OUT.write_text(re.sub(r"<<([A-Z0-9_]+)>>", lambda m: frag[m.group(1)], text))
 print(f"wrote {OUT}; tight pairs {frag['MINPAIR']} .. {frag['MAXPAIR']}, {frag['SAME']}; "
       f"default pairs {frag['DEFMINPAIR']} .. {frag['DEFMAXPAIR']} ({frag['NDEFOVER']} of 24 above 0.001%), "
-      f"{frag['DEFSAME']}; runs {frag['NEXIT0']}/{frag['NRUNS']} and {frag['DEFNEXIT0']}/{frag['DEFNRUNS']} "
+      f"{frag['DEFSAME']}; FPR at most {frag['FPRMAX']} and {frag['DEFFPRMAX']} "
+      f"({frag['NDEFFPROVER']} of 24 above 0.001%); runs {frag['NEXIT0']}/{frag['NRUNS']} and {frag['DEFNEXIT0']}/{frag['DEFNRUNS']} "
       f"exit 0, failed steps {frag['NFAILED']} and {frag['DEFNFAILED']}")

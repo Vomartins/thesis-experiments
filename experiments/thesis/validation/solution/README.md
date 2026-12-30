@@ -5,10 +5,10 @@
 **Hypothesis.** Each full-space config and its Schur-reduced counterpart solve
 the same discrete problem when they take the same time steps. Newton then
 converges both to the same solution, up to the Newton tolerances, so their
-produced and injected volumes agree, and the difference shrinks with the
-tolerances. The linear tolerance (0.005) is relative to different residuals
-(the full system against the reduced reservoir system), which only changes the
-path to that solution.
+produced and injected volumes and their field pressures agree, and the
+difference shrinks with the tolerances. The linear tolerance (0.005) is
+relative to different residuals (the full system against the reduced reservoir
+system), which only changes the path to that solution.
 
 With adaptive time steps this cannot be tested: the preconditioner changes the
 Newton iterations, the controller chooses the steps from them, and the
@@ -89,21 +89,23 @@ iterations, and three configs failed it. Calibration runs:
 stack, a config may fail a step that converged before: the step check then
 fails, and the list is refined the same way.
 
-**Output.** `post()` runs `tools/compare_summary.py --tol 0.001 --same-steps`
-with one `--pair` per reference: `syscpr_*_gmres40_ps0` against CPR,
+**Output.** `post()` runs `tools/compare_summary.py --tol 0.001 --same-steps
+--pressure` with one `--pair` per reference: `syscpr_*_gmres40_ps0` against CPR,
 `syscpr_*_addwells_*` against CPRW. It checks that each config took exactly
 the reference's accepted time steps (`INFOSTEP`), then reads the summary
 files with opm-common's `summary` tool and compares, against the
 Schur-reduced run of the pair, the cumulative oil, water and gas production
 and the water and gas injection, for the field and every well, at every
 report step. A well's difference is divided by the field cumulative of the
-same quantity. Plots in `<deck>/compare_cpu_<reference>/`: `field_rates.png`
-(all timesteps) and `field_cumulative_diff.png`.
+same quantity. The field pressure (`FPR`) is compared at every report step, in
+% of the reference's pressure. Plots in `<deck>/compare_cpu_<reference>/`:
+`field_rates.png` (all timesteps) and `field_cumulative_diff.png`.
 
 **Pass.** Every run exits 0; in each pair both runs take the same time steps
-(otherwise the comparison is invalid); every difference at the last report
-step is within 0.001%. The threshold is a choice, not derived from the
-tolerances: on pinned steps, the first measurements (18 Dec 2026) gave at most
+(otherwise the comparison is invalid); every cumulative difference at the
+last report step, and every pressure difference at every report step (a pressure
+is a state, not a sum), is within 0.001%. The threshold is a choice, not
+derived from the tolerances: on pinned steps, the first measurements (18 Dec 2026) gave at most
 1.3e-5% with these tolerances and 0.0027-0.0033% with OPM's defaults. The
 summary files store single precision: one unit in the last place (ulp) is
 6e-6 to 1.2e-5% of a value. A field difference is therefore 0 or at least
@@ -119,6 +121,14 @@ wells, over the three well solves), each one ulp of the vector it comes from:
 - ml8s1: 5.2e-6% and 1.0e-5%;
 - x20: 6.2e-6% and 3.1e-6%.
 
+Field pressure, largest difference over all report steps, System-CPR vs CPR and
+System-CPRW vs CPRW (checked on 30 Dec 2026 on the stored runs, when
+`--pressure` was added), at most one ulp:
+- norne: 1.2e-5% and 1.1e-5%;
+- msw1: 6.5e-6% and 1.2e-5%;
+- ml8s1: 6.8e-6% and 0;
+- x20: 9.7e-6% and 0.
+
 System-CPR (UMFPACK) needs nearly CPR's linear iterations: +0.3% on norne,
 +0.0% on msw1, -1.4% on ml8s1, +2.1% on x20.
 
@@ -128,7 +138,8 @@ deterministic.
 
 With OPM's default tolerances on the same steps
 (`validation/solution_default_tol`, run 20261226_003700) the largest final
-differences are 4.6e-4 to 5.9e-3%, and 16 of the 24 pairs exceed 0.001%.
+differences are 4.6e-4 to 5.9e-3%, and 16 of the 24 pairs exceed 0.001%; the
+field pressures differ by up to 7.9e-3% (msw1, System-CPR vs CPR).
 Write-up of both runs:
 `claude-docs/solution_validation_convergence_check_2512.tex`.
 
