@@ -95,6 +95,11 @@ With the default tolerances (companion run), <<DEFNEXIT0>> of <<DEFNRUNS>> runs 
 between <<DEFMINPAIR>> and <<DEFMAXPAIR>>\,\%; <<NDEFOVER>> of the 24 pairs exceed 0.001\,\%. The
 field pressures differ by up to <<DEFFPRMAX>>\,\%. The tight tolerances thus reduce the differences to the resolution of the output.
 
+With the exact well solve, the Newton iterations of a full-space configuration differ from those of
+its counterpart by at most <<DEFNEWTONMAX>>\,\% with the default tolerances and <<NEWTONMAX>>\,\% with
+the tight ones, and the linear iterations by at most <<DEFLINEARMAX>>\,\% and <<LINEARMAX>>\,\%
+(Section~\ref{sec:iter}).
+
 \section{The experiment}\label{sec:experiment}
 
 \paragraph{Question.} Does the full-space reformulation change the simulated solution?
@@ -586,6 +591,44 @@ Deck & Pair & \% & bar & Ulps & Steps & \% & bar & Ulps & Steps \\
 largest over the three well solves. Marks: tight tolerances; lines: default tolerances. A zero
 difference is not drawn. Dashed gray: threshold; dotted gray: the largest ulp.}\label{fig:fpr}
 \end{figure}
+\FloatBarrier
+
+\subsection{Iterations}\label{sec:iter}
+
+Table~\ref{tab:iter} compares the iterations of the full-space configurations with the exact well
+solve (UMFPACK) with those of their Schur-reduced counterparts, which also eliminate the wells
+exactly. The largest relative differences are:
+\begin{itemize}
+\item tight tolerances: <<NEWTONMAX>>\,\% of the Newton iterations (<<NEWTONMAXAT>>) and
+  <<LINEARMAX>>\,\% of the linear iterations (<<LINEARMAXAT>>);
+\item default tolerances: <<DEFNEWTONMAX>>\,\% of the Newton iterations (<<DEFNEWTONMAXAT>>) and
+  <<DEFLINEARMAX>>\,\% of the linear iterations (<<DEFLINEARMAXAT>>).
+\end{itemize}
+The differences have both signs, so neither formulation consistently needs fewer iterations. The
+linear iterations are totals over a run, so they also change with the number of Newton iterations.
+With the ILU0 well solves included, the largest differences are <<NEWTONMAXALL>>\,\% (Newton) and
+<<LINEARMAXALL>>\,\% (linear) with the tight tolerances, and <<DEFNEWTONMAXALL>>\,\%
+(<<DEFNEWTONMAXATALL>>) and <<DEFLINEARMAXALL>>\,\% (<<DEFLINEARMAXATALL>>) with the default ones; the
+runs table of each deck gives all counts.
+
+\begin{table}[!htbp]
+\centering\footnotesize
+\caption{Newton and linear iterations with the exact well solve (UMFPACK). Ref.: the Schur-reduced
+counterpart (CPR or CPRW); Full: the full-space configuration; \%: the difference relative to
+Ref., negative if the full-space configuration needs fewer.}\label{tab:iter}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrrrrrrrrrrrr}
+\toprule
+ & & \multicolumn{6}{c}{Tight tolerances (campaign)} & \multicolumn{6}{c}{Default tolerances (companion)} \\
+\cmidrule(lr){3-8}\cmidrule(lr){9-14}
+ & & \multicolumn{3}{c}{Newton} & \multicolumn{3}{c}{Linear} & \multicolumn{3}{c}{Newton} & \multicolumn{3}{c}{Linear} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}\cmidrule(lr){12-14}
+Deck & Pair & Ref. & Full & \% & Ref. & Full & \% & Ref. & Full & \% & Ref. & Full & \% \\
+\midrule
+<<ITERTABLE>>
+\bottomrule
+\end{tabular}
+\end{table}
 \FloatBarrier
 
 \subsection{How to read the per-deck results}

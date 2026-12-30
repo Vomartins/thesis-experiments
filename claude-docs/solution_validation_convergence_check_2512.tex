@@ -95,6 +95,11 @@ With the default tolerances (companion run), 32 of 32 runs exited 0 with
 between $4.6\cdot10^{-4}$ and $5.9\cdot10^{-3}$\,\%; 16 of the 24 pairs exceed 0.001\,\%. The
 field pressures differ by up to $7.9\cdot10^{-3}$\,\%. The tight tolerances thus reduce the differences to the resolution of the output.
 
+With the exact well solve, the Newton iterations of a full-space configuration differ from those of
+its counterpart by at most 2.8\,\% with the default tolerances and 8.4\,\% with
+the tight ones, and the linear iterations by at most 5.2\,\% and 9.2\,\%
+(Section~\ref{sec:iter}).
+
 \section{The experiment}\label{sec:experiment}
 
 \paragraph{Question.} Does the full-space reformulation change the simulated solution?
@@ -660,6 +665,54 @@ x20 & SysCPR vs CPR & $9.7\cdot10^{-6}$ & $1.5\cdot10^{-5}$ & 1 & 1 of 12 & $2.0
 largest over the three well solves. Marks: tight tolerances; lines: default tolerances. A zero
 difference is not drawn. Dashed gray: threshold; dotted gray: the largest ulp.}\label{fig:fpr}
 \end{figure}
+\FloatBarrier
+
+\subsection{Iterations}\label{sec:iter}
+
+Table~\ref{tab:iter} compares the iterations of the full-space configurations with the exact well
+solve (UMFPACK) with those of their Schur-reduced counterparts, which also eliminate the wells
+exactly. The largest relative differences are:
+\begin{itemize}
+\item tight tolerances: 8.4\,\% of the Newton iterations (System-CPRW on msw1, 703 to 644) and
+  9.2\,\% of the linear iterations (System-CPRW on msw1, 3829 to 3475);
+\item default tolerances: 2.8\,\% of the Newton iterations (System-CPRW on msw1, 396 to 385) and
+  5.2\,\% of the linear iterations (System-CPRW on x20, 2113 to 2003).
+\end{itemize}
+The differences have both signs, so neither formulation consistently needs fewer iterations. The
+linear iterations are totals over a run, so they also change with the number of Newton iterations.
+With the ILU0 well solves included, the largest differences are 8.4\,\% (Newton) and
+9.3\,\% (linear) with the tight tolerances, and 9.5\,\%
+(System-CPRW on ml8s1, 599 to 656) and 7.5\,\% (System-CPRW on ml8s1, 4190 to 4504) with the default ones; the
+runs table of each deck gives all counts.
+
+\begin{table}[!htbp]
+\centering\footnotesize
+\caption{Newton and linear iterations with the exact well solve (UMFPACK). Ref.: the Schur-reduced
+counterpart (CPR or CPRW); Full: the full-space configuration; \%: the difference relative to
+Ref., negative if the full-space configuration needs fewer.}\label{tab:iter}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrrrrrrrrrrrr}
+\toprule
+ & & \multicolumn{6}{c}{Tight tolerances (campaign)} & \multicolumn{6}{c}{Default tolerances (companion)} \\
+\cmidrule(lr){3-8}\cmidrule(lr){9-14}
+ & & \multicolumn{3}{c}{Newton} & \multicolumn{3}{c}{Linear} & \multicolumn{3}{c}{Newton} & \multicolumn{3}{c}{Linear} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}\cmidrule(lr){12-14}
+Deck & Pair & Ref. & Full & \% & Ref. & Full & \% & Ref. & Full & \% & Ref. & Full & \% \\
+\midrule
+norne & SysCPR vs CPR & 2295 & 2290 & $-0.2$ & 14974 & 15020 & $+0.3$ & 1200 & 1192 & $-0.7$ & 8179 & 8090 & $-1.1$ \\
+ & SysCPRW vs CPRW & 2282 & 2263 & $-0.8$ & 10533 & 10338 & $-1.9$ & 1182 & 1178 & $-0.3$ & 5538 & 5383 & $-2.8$ \\
+\midrule
+msw1 & SysCPR vs CPR & 652 & 669 & $+2.6$ & 4087 & 4089 & $+0.0$ & 391 & 399 & $+2.0$ & 2447 & 2467 & $+0.8$ \\
+ & SysCPRW vs CPRW & 703 & 644 & $-8.4$ & 3829 & 3475 & $-9.2$ & 396 & 385 & $-2.8$ & 2129 & 2075 & $-2.5$ \\
+\midrule
+ml8s1 & SysCPR vs CPR & 909 & 889 & $-2.2$ & 7026 & 6928 & $-1.4$ & 596 & 584 & $-2.0$ & 4545 & 4482 & $-1.4$ \\
+ & SysCPRW vs CPRW & 898 & 909 & $+1.2$ & 6435 & 6523 & $+1.4$ & 599 & 615 & $+2.7$ & 4190 & 4287 & $+2.3$ \\
+\midrule
+x20 & SysCPR vs CPR & 365 & 378 & $+3.6$ & 3783 & 3864 & $+2.1$ & 242 & 246 & $+1.7$ & 2553 & 2533 & $-0.8$ \\
+ & SysCPRW vs CPRW & 389 & 387 & $-0.5$ & 3580 & 3543 & $-1.0$ & 243 & 239 & $-1.6$ & 2113 & 2003 & $-5.2$ \\
+\bottomrule
+\end{tabular}
+\end{table}
 \FloatBarrier
 
 \subsection{How to read the per-deck results}

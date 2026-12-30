@@ -482,6 +482,35 @@ frag["NDEFFPROVER"] = str(sum(v > 1e-3 for v in pmax["default"]))
 v, d, label, t, b = pworst
 frag["FPRWORSTEX"] = rf"{tex(v)}\,\% ({b:.3f}\,bar), {label} on {d} at {t:g}\,d"
 
+# iterations of the full-space configurations relative to their Schur-reduced counterpart:
+# the table for the exact well solve, the largest differences also over all well solves
+def iterations(key, d, ref, c, m):
+    a, b = int(by[key, d, ref][m]), int(by[key, d, c][m])
+    return 100 * (b - a) / a, a, b
+
+
+itrows = []
+for d in DECKS:
+    if itrows:
+        itrows.append(r"\midrule")
+    for n, (ref, group, label) in enumerate(((CPR, SYS, "SysCPR vs CPR"), (CPRW, SYSW, "SysCPRW vs CPRW"))):
+        cells = [d if n == 0 else "", label]
+        for key in ("tight", "default"):
+            for m in ("newton", "linear"):
+                v, a, b = iterations(key, d, ref, group["umfpack"], m)
+                cells += [str(a), str(b), f"${v:+.1f}$"]
+        itrows.append(" & ".join(cells) + r" \\")
+frag["ITERTABLE"] = "\n".join(itrows)
+for key, X in (("tight", ""), ("default", "DEF")):
+    for m in ("newton", "linear"):
+        for solves, Y in ((["umfpack"], ""), ([w for w, _ in WELLS], "ALL")):
+            v, a, b, d, name = max((iterations(key, d, ref, group[w], m) + (d, name)
+                                    for d in DECKS for w in solves
+                                    for ref, group, name in ((CPR, SYS, "System-CPR"), (CPRW, SYSW, "System-CPRW"))),
+                                   key=lambda x: abs(x[0]))
+            frag[f"{X}{m.upper()}MAX{Y}"] = f"{abs(v):.1f}"
+            frag[f"{X}{m.upper()}MAXAT{Y}"] = f"{name} on {d}, {a} to {b}"
+
 # System-CPR with and without the CPR post-smoother (UMFPACK well solve), against CPR
 psrows = []
 for root, old, key, label in ((RUN, PREV, "tight", "tight"), (DEF, PREVDEF, "default", "default")):
